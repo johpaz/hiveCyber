@@ -1214,3 +1214,24 @@ async fn test_acceptance_structured_evidence_items() {
         CheckStatus::Failed
     );
 }
+
+
+#[tokio::test]
+async fn artifact_acceptance_check_verifies_hash_on_disk() {
+    use hivecyber_core::agent::acceptance::{resolve_artifact_checks, run_acceptance_checks};
+    let dir = tempfile::tempdir().unwrap();
+    let db = hivecyber_core::HiveDb::open(dir.path()).await.unwrap();
+    let a = hivecyber_core::artifacts::create(&db, dir.path(), "e.txt", b"evidencia", "op", "p", None).await.unwrap();
+    let evidence = vec![format!("artifact_id: {}", a.id)];
+
+    let mut checks = run_acceptance_checks("obj", &[], "entrega", &evidence);
+    resolve_artifact_checks(&db, &mut checks, &evidence).await;
+    let c = checks.iter().find(|c| c.check == "artifact_inspect").unwrap();
+    assert_eq!(c.met, Some(true), "{}", c.detail);
+
+    std::fs::write(&a.path, b"manipulado").unwrap();
+    let mut checks = run_acceptance_checks("obj", &[], "entrega", &evidence);
+    resolve_artifact_checks(&db, &mut checks, &evidence).await;
+    let c = checks.iter().find(|c| c.check == "artifact_inspect").unwrap();
+    assert_eq!(c.met, Some(false));
+}

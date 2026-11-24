@@ -90,3 +90,4 @@ export interface Activity { now: string; agents: ActivityAgent[]; tasks: Activit
 export interface TaskRow { id: string; worker_id: string; status: string; description?: string | null; progress?: number | null; updated_at?: string }
 export interface RunsData { runs: Run[]; tasks: TaskRow[]; agents: Agent[] }
 export interface Finding { id: string; status: string; severity?: string | null; vulnerability: string; title?: string; host: string; endpoint?: string; created_at: string }
+export interface ArtifactRow { id: string; name: string; mime_type: string; size: number; sha256: string; program: string; created_at: string; expires_at: string; status: string }

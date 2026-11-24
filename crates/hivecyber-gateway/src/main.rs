@@ -5,6 +5,7 @@
 
 mod admin;
 mod chat;
+mod evidence;
 mod manage;
 mod policy_store;
 mod routes;
@@ -103,6 +104,10 @@ async fn main() -> anyhow::Result<()> {
 
     bootstrap::ensure_seed_agents(&db, &config).await?;
     bootstrap::sync_skills_to_db(&db, &config).await;
+    let expired = hivecyber_core::artifacts::expire(&db).await;
+    if expired > 0 {
+        println!("artefactos vencidos eliminados: {expired}");
+    }
     hivecyber_core::agent::models_catalog::sync_catalog(&db).await;
     let mcp = bootstrap::init_mcp(&db, &config).await;
 
@@ -171,6 +176,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/mcp/:name", axum::routing::delete(manage::delete_mcp))
         .route("/mcp/:name/enable", post(manage::enable_mcp))
         .route("/mcp/:name/disable", post(manage::disable_mcp))
+        .route("/artifacts", get(evidence::list_artifacts))
+        .route("/artifacts/:id", get(evidence::download_artifact))
+        .route("/artifacts/:id/inspect", get(evidence::inspect_artifact))
+        .route("/traffic/ingest", post(evidence::ingest_traffic).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)))
         .route("/findings", get(manage::list_findings))
         .route("/findings/:id", get(manage::get_finding))
         .route("/findings/:id/review", post(manage::review_finding))

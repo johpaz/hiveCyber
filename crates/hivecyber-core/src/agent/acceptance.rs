@@ -16,6 +16,39 @@ pub enum CheckStatus {
     Unchecked,
 }
 
+/// Resuelve los checks `artifact_inspect` pendientes: para cada `artifact_id: <uuid>` de la
+/// evidencia recalcula el sha256 del archivo en disco. Sustituye al antiguo marcador
+/// «inspección pendiente».
+pub async fn resolve_artifact_checks(
+    db: &crate::store::HiveDb,
+    results: &mut Vec<AcceptanceCheckResult>,
+    evidence: &[String],
+) {
+    results.retain(|r| !(r.check == "artifact_inspect" && r.met.is_none()));
+    let re = regex::Regex::new(r#"artifact_id:\s*["']?([0-9a-fA-F-]{36})"#).expect("regex");
+    let mut seen = std::collections::HashSet::new();
+    for ev in evidence {
+        for cap in re.captures_iter(ev) {
+            let id = cap[1].to_string();
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let r = crate::artifacts::inspect(db, &id).await;
+            let ok = r["ok"] == true;
+            results.push(AcceptanceCheckResult {
+                criterion_id: format!("artifact:{}", &id[..8]),
+                check: "artifact_inspect".into(),
+                met: Some(ok),
+                detail: if ok {
+                    format!("artefacto {id} íntegro (sha256 verificado)")
+                } else {
+                    format!("artefacto {id}: {}", r["error"].as_str().unwrap_or("no verificable"))
+                },
+            });
+        }
+    }
+}
+
 pub fn run_acceptance_checks(
     objective: &str,
     acceptance: &[crate::store::collections::AcceptanceCriterion],

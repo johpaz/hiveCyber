@@ -23,7 +23,8 @@ hivecyber-gateway --panel-dir ../panel/dist      # imprime el token (también en
 - Sin política activa el chat se rechaza (servidor) y el compositor se bloquea (UI).
 - **Approval gate**: `ToolMiddleware` no ejecuta una tool de categoría gated (`approval_categories_for_tool`) sin aprobación;
   devuelve `blocked_pending_approval`, el gateway emite `ApprovalRequired` por WS y `approve`/`deny` quedan en el audit log.
-  Limitación: las aprobaciones son un set por proceso, sin caducidad ni scoping por run (pendiente).
+  Cada aprobación vale para UNA llamada exacta (herramienta + argumentos), una sola ejecución y 5 min; activar otra política las descarta.
+  Los bloqueos de workers llegan al panel por el bus de eventos. Las aprobaciones por flag `--approve-human` siguen valiendo por proceso.
 - API keys de providers: write-only (nunca se devuelven); credenciales MCP redactadas.
 
 ## Notas de Rune
@@ -55,3 +56,15 @@ servidores listados como `SCOPE_ENFORCING_SERVERS` en `mcp_integration.rs` está
 ## Sesión del operador para `web_fetch` / `web_head`
 Perfil opcional `session: "<nombre>"`: la cookie se lee de `$HIVECYBER_HOME/sessions/<nombre>.json`
 (`{"hosts":[...],"cookie":"..."}`, permisos 0600), solo se envía a hosts listados que además estén en alcance, y nunca se registra.
+
+## Runs, eventos, hallazgos, evidencia (rama `feat/artex-control`)
+- `POST /api/runs` lanza un run en segundo plano (misma política que el chat; sin política activa devuelve 409); `POST /api/runs/:id/cancel` lo aborta
+  (los jobs de workers ya despachados pueden terminar su tarea actual). `GET /api/events` es un SSE con **solo metadatos** (runs, tools, aprobaciones sin argumentos).
+- `GET /api/tasks[/:id]` expone tareas delegadas y su entrega (la evidencia puede ser sensible: solo con Bearer).
+- `/api/findings`: lista, detalle, `POST …/review` (misma `human_review` que la CLI) y `GET …/report` (borrador Markdown local; nunca se envía).
+- `/api/skills` y `/api/mcp` (POST/DELETE): solo skills gestionadas; un MCP nace desactivado y uno `stdio` exige arrancar el gateway con `--allow-cli-exec`.
+  Los cambios se aplican al reiniciar el gateway.
+- **Artefactos** (`/api/artifacts`, `…/:id`, `…/:id/inspect`): sha256, MIME por bytes, 0600/0700, caducidad (30 días), texto con secretos redactados, descarga con ETag y `attachment`.
+  El check de aceptación `artifact_inspect` recalcula el hash en disco.
+- **Tráfico** (`POST /api/traffic/ingest`, lotes ≤50): solo entradas dentro del alcance activo (host, ruta, método, ventana); cabeceras de credenciales como `[redacted]`;
+  se guarda como artefacto JSONL. Extensión mínima en `tools/browser-capture/` (método/URL/estado; sin probar aún en un navegador real).

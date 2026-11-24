@@ -8,7 +8,7 @@ use crate::store::HiveDb;
 use crate::store::collections::{COL_TASKS, TaskDoc};
 use crate::tool_runtime::batch::ToolBatchResult;
 use crate::tool_runtime::middleware::{AuditCtx, ToolMiddleware, execute_tool_batch_audited};
-use crate::agent::acceptance::{run_acceptance_checks, verdict, CheckStatus};
+use crate::agent::acceptance::{resolve_artifact_checks, run_acceptance_checks, verdict, CheckStatus};
 use crate::config::Config;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -317,12 +317,13 @@ impl JobExecutor for WorkerTaskExecutor {
             .get("task_description")
             .and_then(|d| d.as_str())
             .unwrap_or("");
-        let checks = run_acceptance_checks(
+        let mut checks = run_acceptance_checks(
             &task_description,
             &acceptance,
             &delivery_text,
             &evidence,
         );
+        resolve_artifact_checks(&self.db, &mut checks, &evidence).await;
 
         let status = verdict(&checks);
         let checks_json = serde_json::to_value(&checks).unwrap_or_default();

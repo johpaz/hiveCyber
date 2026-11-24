@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "hiveCyber capture",
+  "version": "0.1.0",
+  "description": "Envía método, URL y estado de las peticiones de la pestaña al gateway local de hiveCyber. El gateway descarta lo que quede fuera del alcance del programa.",
+  "permissions": ["webRequest", "storage", "activeTab"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html" }
+}

@@ -1,4 +1,5 @@
 pub mod config;
+pub mod artifacts;
 pub mod events;
 pub mod store;
 pub mod knowledge;

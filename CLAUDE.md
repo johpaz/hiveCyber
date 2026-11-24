@@ -17,4 +17,4 @@ Harness Rust de agentes (Caelum + 8 workers) para bug bounty autorizado en Bugcr
 - Cookies/tokens en `sessions/` (0600), nunca en el chat ni en commits.
 
 ## Pendiente
-Aprobaciones por run con caducidad (Fase 6), SSE de logs, alta/baja de skills y MCP, probar cybertiel-35b con herramientas en Juice Shop, empujar la rama y abrir PR.
+Probar en un navegador real el panel (Runs, Hallazgos, Evidencia, Sistema) y la extensión `tools/browser-capture`, aplicar skills/MCP sin reiniciar el gateway, aprobaciones por `run_id`, probar cybertiel-35b con herramientas en Juice Shop, empujar `feat/artex-control` y abrir PR.
