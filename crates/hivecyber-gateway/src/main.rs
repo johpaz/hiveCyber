@@ -5,6 +5,7 @@
 
 mod admin;
 mod chat;
+mod manage;
 mod policy_store;
 mod routes;
 mod state;
@@ -164,8 +165,16 @@ async fn main() -> anyhow::Result<()> {
         .route("/activity", get(admin::activity))
         .route("/models", get(admin::list_models))
         .route("/doctor", get(admin::doctor))
-        .route("/skills", get(admin::list_skills))
-        .route("/mcp", get(admin::list_mcp))
+        .route("/skills", get(admin::list_skills).post(manage::add_skill))
+        .route("/skills/:name", axum::routing::delete(manage::delete_skill))
+        .route("/mcp", get(admin::list_mcp).post(manage::add_mcp))
+        .route("/mcp/:name", axum::routing::delete(manage::delete_mcp))
+        .route("/mcp/:name/enable", post(manage::enable_mcp))
+        .route("/mcp/:name/disable", post(manage::disable_mcp))
+        .route("/findings", get(manage::list_findings))
+        .route("/findings/:id", get(manage::get_finding))
+        .route("/findings/:id/review", post(manage::review_finding))
+        .route("/findings/:id/report", get(manage::finding_report))
         .route("/audit", get(routes::list_audit))
         .route("/audit/verify", get(routes::verify_audit))
         .route("/engagement-policy", get(routes::get_policy).put(routes::put_policy))

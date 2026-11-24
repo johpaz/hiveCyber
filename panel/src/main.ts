@@ -7,11 +7,12 @@ import { ChatPage } from './pages/ChatPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { PolicyPage } from './pages/PolicyPage';
 import { RunsPage } from './pages/RunsPage';
+import { FindingsPage } from './pages/FindingsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SystemPage, type SystemData } from './pages/SystemPage';
 import { ScopeBannerView } from './views/ScopeBannerView';
 import type { LiveModels } from './ui';
-import type { Activity, Agent, AuditEntry, Dashboard, ModelInfo, PolicyVersion, ProvidersResp, Run, SecurityStatus, TaskRow } from './types';
+import type { Activity, Agent, AuditEntry, Dashboard, Finding, ModelInfo, PolicyVersion, ProvidersResp, Run, SecurityStatus, TaskRow } from './types';
 
 class LoginView extends View<{ error: string }> {
   override template() {
@@ -36,8 +37,8 @@ class LoginView extends View<{ error: string }> {
   }
 }
 
-const ROUTES = ['dashboard', 'colmena', 'alcance', 'chat', 'agentes', 'runs', 'audit', 'ajustes', 'sistema'] as const;
-const LABELS: Record<string, string> = { dashboard: 'Dashboard', colmena: 'Colmena 3D', alcance: 'Alcance', chat: 'Chat', agentes: 'Agentes', runs: 'Runs', audit: 'Audit', ajustes: 'Providers', sistema: 'Sistema' };
+const ROUTES = ['dashboard', 'colmena', 'alcance', 'chat', 'agentes', 'runs', 'hallazgos', 'audit', 'ajustes', 'sistema'] as const;
+const LABELS: Record<string, string> = { dashboard: 'Dashboard', colmena: 'Colmena 3D', alcance: 'Alcance', chat: 'Chat', agentes: 'Agentes', runs: 'Runs', hallazgos: 'Hallazgos', audit: 'Audit', ajustes: 'Providers', sistema: 'Sistema' };
 
 class Shell {
   banner = new ScopeBannerView({ status: null });
@@ -126,6 +127,8 @@ class Shell {
         const [doctor, skills, mcp] = await Promise.all([api<SystemData['doctor']>('/doctor'), api<SystemData['skills']>('/skills'), api<SystemData['mcp']>('/mcp')]);
         return new SystemPage({ doctor, skills, mcp });
       }
+      case 'hallazgos':
+        return new FindingsPage(await api<Finding[]>('/findings'));
       case 'audit': {
         const [entries, v] = await Promise.all([api<AuditEntry[]>('/audit?limit=200'), api<{ verified: boolean; errors: string[] }>('/audit/verify')]);
         return new AuditPage({ entries, verified: v.verified, errors: v.errors });
