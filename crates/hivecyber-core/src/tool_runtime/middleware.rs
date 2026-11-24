@@ -113,7 +113,7 @@ impl ToolMiddleware {
         // human approval for a category this tool falls under and the operator has not
         // granted it, do NOT execute. Return a structured, auditable
         // "blocked_pending_approval" result the gateway/UI can surface.
-        let outcome = if let Some(category) = self.pending_approval(tool_name) {
+        let outcome = if let Some(category) = self.pending_approval(tool_name, &args) {
             ToolOutcome {
                 success: false,
                 result: serde_json::json!({
@@ -194,12 +194,21 @@ impl ToolMiddleware {
 
     /// First approval category (snake_case id) the active policy requires for
     /// this tool that has not yet been granted by a human, if any.
-    fn pending_approval(&self, tool_name: &str) -> Option<&'static str> {
+    fn pending_approval(&self, tool_name: &str, args: &serde_json::Value) -> Option<&'static str> {
         let policy = self.security.engagement_policy.as_ref()?;
-        hivecyber_tools::engagement::approval_categories_for_tool(tool_name)
+        let pending = hivecyber_tools::engagement::approval_categories_for_tool(tool_name)
             .into_iter()
-            .find(|c| policy.requires_approval(c) && !self.security.has_human_approval(c.as_str()))
-            .map(|c| c.as_str())
+            .find(|c| {
+                policy.requires_approval(c)
+                    && !self.security.has_human_approval(c.as_str())
+                    && !self.security.has_scoped_approval(c.as_str(), tool_name, args)
+            })
+            .map(|c| c.as_str());
+        if pending.is_none() {
+            // Todas las categorías cubiertas: la aprobación acotada se gasta aquí (un solo uso).
+            self.security.consume_scoped_approvals(tool_name, args);
+        }
+        pending
     }
 
     async fn audit(
@@ -530,6 +539,46 @@ mod approval_gate_tests {
         let (verified, _) = crate::security::audit::verify_chain(&db).await.unwrap();
         assert!(verified);
         assert_eq!(db.count(crate::store::collections::COL_AUDIT_LOG).await, 2);
+    }
+
+    #[tokio::test]
+    async fn scoped_approval_is_single_use_and_bound_to_exact_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = HiveDb::open(dir.path()).await.unwrap();
+        let policy = EngagementPolicy {
+            require_human_approval: vec![ApprovalCategory::Exploit],
+            ..Default::default()
+        };
+        let security = Arc::new(SecurityContext {
+            engagement_policy: Some(Arc::new(policy)),
+            ..Default::default()
+        });
+        let mw = ToolMiddleware::new(db.clone(), security.clone());
+        let runs = Arc::new(AtomicUsize::new(0));
+        let tool: Arc<dyn Tool> = Arc::new(Stub(runs.clone()));
+        let ctx = AuditCtx { worker: "w".into(), run_id: "r".into(), operator_id: "op".into() };
+        let approved = serde_json::json!({"target": "scoped-single-use.example"});
+        let other = serde_json::json!({"target": "scoped-other.example"});
+
+        security.grant_scoped_approval("exploit", "hydra", &approved, std::time::Duration::from_secs(60));
+
+        // Otros argumentos no heredan la aprobación.
+        let r = mw.execute(tool.clone(), "hydra", other, 1000, &ctx).await;
+        assert_eq!(r.result["status"], "blocked_pending_approval");
+        // La llamada exacta pasa una vez…
+        assert!(mw.execute(tool.clone(), "hydra", approved.clone(), 1000, &ctx).await.success);
+        // …y la segunda vez vuelve a pedir aprobación.
+        let again = mw.execute(tool, "hydra", approved, 1000, &ctx).await;
+        assert_eq!(again.result["status"], "blocked_pending_approval");
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn scoped_approval_expires() {
+        let security = SecurityContext::default();
+        let args = serde_json::json!({"target": "scoped-ttl.example"});
+        security.grant_scoped_approval("exploit", "hydra", &args, std::time::Duration::from_millis(0));
+        assert!(!security.has_scoped_approval("exploit", "hydra", &args));
     }
 
     #[test]

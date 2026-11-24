@@ -25,7 +25,8 @@ pub struct ChatQ {
     pub ticket: String,
     pub thread: Option<String>,
     /// Resume: rebuild prior history from COL_MESSAGES for the first turn.
-    pub rehydrate: Option<bool>,
+    /// `true`/`1` (el panel envía cualquiera de los dos).
+    pub rehydrate: Option<String>,
 }
 
 pub async fn chat_ws(
@@ -38,8 +39,17 @@ pub async fn chat_ws(
         return (StatusCode::UNAUTHORIZED, "invalid or expired ticket").into_response();
     }
     let thread = q.thread.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let rehydrate = q.rehydrate.unwrap_or(false);
+    let rehydrate = parse_flag(q.rehydrate.as_deref());
     ws.on_upgrade(move |sock| handle(sock, s, agent_id, thread, rehydrate))
+}
+
+/// Vigencia de una aprobación del operador (un solo uso dentro de este plazo).
+const APPROVAL_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+/// Tamaño máximo de un mensaje de usuario.
+const MAX_MESSAGE_BYTES: usize = 32 * 1024;
+
+fn parse_flag(v: Option<&str>) -> bool {
+    matches!(v.map(|x| x.trim().to_ascii_lowercase()).as_deref(), Some("1" | "true" | "yes"))
 }
 
 async fn handle(sock: WebSocket, s: Shared, agent_id: String, thread: String, rehydrate: bool) {
@@ -47,6 +57,8 @@ async fn handle(sock: WebSocket, s: Shared, agent_id: String, thread: String, re
     // category → exact blocked call (tool, args). Approvals are only honoured for a call
     // the middleware actually blocked, and the retry names that exact call.
     let pending: Pending = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    // Un turno a la vez por conexión: evita que un cliente dispare turnos en paralelo.
+    let turn_gate = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
     let (mut sink, mut stream) = sock.split();
     let (out_tx, mut out_rx) = mpsc::channel::<Value>(256);
 
@@ -75,35 +87,48 @@ async fn handle(sock: WebSocket, s: Shared, agent_id: String, thread: String, re
         match v["type"].as_str().unwrap_or("") {
             "user_message" => {
                 let t = v["text"].as_str().unwrap_or("").trim().to_string();
-                if !t.is_empty() {
-                    spawn_turn(s.clone(), agent_id.clone(), thread.clone(), t, out_tx.clone(), rehydrate.swap(false, std::sync::atomic::Ordering::SeqCst), pending.clone());
+                if t.len() > MAX_MESSAGE_BYTES {
+                    let _ = out_tx.send(json!({"type":"Error","message":format!("mensaje demasiado largo (máx {MAX_MESSAGE_BYTES} bytes)")})).await;
+                } else if !t.is_empty() {
+                    let Ok(permit) = turn_gate.clone().try_acquire_owned() else {
+                        let _ = out_tx.send(json!({"type":"Error","message":"hay un turno en curso; espera a que termine"})).await;
+                        continue;
+                    };
+                    spawn_turn(s.clone(), agent_id.clone(), thread.clone(), t, out_tx.clone(), rehydrate.swap(false, std::sync::atomic::Ordering::SeqCst), pending.clone(), permit);
                 }
             }
             "approve" => {
-                let cat = v["category"].as_str().unwrap_or("").to_string();
-                let Some((tool, args)) = pending.lock().unwrap().remove(&cat) else {
-                    let _ = out_tx.send(json!({"type":"Error","message":format!("no pending approval for '{cat}'")})).await;
+                let Some((cat, tool, args)) = take_pending(&pending, &v) else {
+                    let _ = out_tx.send(json!({"type":"Error","message":"no hay aprobación pendiente (o ya caducó)"})).await;
                     continue;
                 };
-                s.runtime().await.security.grant_human_approval(&cat);
+                let Ok(permit) = turn_gate.clone().try_acquire_owned() else {
+                    let _ = out_tx.send(json!({"type":"Error","message":"hay un turno en curso; espera a que termine"})).await;
+                    continue;
+                };
+                // Aprobación de UNA llamada (herramienta + argumentos), un solo uso, con caducidad.
+                s.runtime().await.security.grant_scoped_approval(&cat, &tool, &args, APPROVAL_TTL);
                 let _ = hivecyber_core::security::audit::append_audit(
                     &s.db, "human_approval", &format!("{cat}:{tool}"), "gateway", &thread, &s.flags.operator_id,
                 ).await;
                 let msg = format!(
-                    "[Operador] APROBÓ la categoría '{cat}' para esta llamada exacta. Ejecútala ahora, una sola vez y sin cambiar los argumentos:\n{tool}({args})"
+                    "[Operador] APROBÓ la categoría '{cat}' para esta llamada exacta (vale 5 min y una sola ejecución). Ejecútala ahora, sin cambiar los argumentos:\n{tool}({args})"
                 );
-                spawn_turn(s.clone(), agent_id.clone(), thread.clone(), msg, out_tx.clone(), false, pending.clone());
+                spawn_turn(s.clone(), agent_id.clone(), thread.clone(), msg, out_tx.clone(), false, pending.clone(), permit);
             }
             "deny" => {
-                let cat = v["category"].as_str().unwrap_or("").to_string();
-                pending.lock().unwrap().remove(&cat);
+                let cat = take_pending(&pending, &v).map(|(c, _, _)| c).unwrap_or_else(|| v["category"].as_str().unwrap_or("").to_string());
+                let Ok(permit) = turn_gate.clone().try_acquire_owned() else {
+                    let _ = out_tx.send(json!({"type":"Error","message":"hay un turno en curso; espera a que termine"})).await;
+                    continue;
+                };
                 let _ = hivecyber_core::security::audit::append_audit(
                     &s.db, "human_denial", &cat, "gateway", &thread, &s.flags.operator_id,
                 ).await;
                 let msg = format!(
                     "[Operador] DENEGÓ la categoría '{cat}'. No reintentes esa acción en este turno; propón una alternativa dentro de lo permitido."
                 );
-                spawn_turn(s.clone(), agent_id.clone(), thread.clone(), msg, out_tx.clone(), false, pending.clone());
+                spawn_turn(s.clone(), agent_id.clone(), thread.clone(), msg, out_tx.clone(), false, pending.clone(), permit);
             }
             _ => {}
         }
@@ -112,10 +137,23 @@ async fn handle(sock: WebSocket, s: Shared, agent_id: String, thread: String, re
     writer.abort();
 }
 
-type Pending = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (String, Value)>>>;
+/// id de la solicitud → (categoría, herramienta, argumentos exactos) bloqueados.
+type Pending = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (String, String, Value)>>>;
 
-fn spawn_turn(s: Shared, agent_id: String, thread: String, text: String, out: mpsc::Sender<Value>, rehydrate: bool, pending: Pending) {
+/// Saca la aprobación pendiente nombrada por `id`; sin `id`, la primera de la `category`.
+fn take_pending(pending: &Pending, v: &Value) -> Option<(String, String, Value)> {
+    let mut m = pending.lock().unwrap();
+    if let Some(id) = v["id"].as_str() {
+        return m.remove(id);
+    }
+    let cat = v["category"].as_str()?;
+    let key = m.iter().find(|(_, (c, _, _))| c == cat).map(|(k, _)| k.clone())?;
+    m.remove(&key)
+}
+
+fn spawn_turn(s: Shared, agent_id: String, thread: String, text: String, out: mpsc::Sender<Value>, rehydrate: bool, pending: Pending, permit: tokio::sync::OwnedSemaphorePermit) {
     tokio::spawn(async move {
+        let _permit = permit; // se libera al terminar el turno
         let rt = s.runtime().await;
         let max_iter = s
             .db
@@ -144,12 +182,18 @@ fn spawn_turn(s: Shared, agent_id: String, thread: String, text: String, out: mp
         while let Some(chunk) = rx.recv().await {
             if let StreamChunk::ToolResult { result, .. } = &chunk {
                 if result["status"] == "blocked_pending_approval" {
+                    let id = uuid::Uuid::new_v4().simple().to_string();
                     if let Some(cat) = result["category"].as_str() {
-                        pending.lock().unwrap().insert(cat.to_string(), (result["tool"].as_str().unwrap_or("").to_string(), result["args"].clone()));
+                        pending.lock().unwrap().insert(
+                            id.clone(),
+                            (cat.to_string(), result["tool"].as_str().unwrap_or("").to_string(), result["args"].clone()),
+                        );
                     }
                     let _ = out
                         .send(json!({
                             "type": "ApprovalRequired",
+                            "id": id,
+                            "ttl_secs": APPROVAL_TTL.as_secs(),
                             "category": result["category"],
                             "tool": result["tool"],
                             "args": result["args"],
@@ -163,4 +207,19 @@ fn spawn_turn(s: Shared, agent_id: String, thread: String, text: String, out: mp
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_flag;
+
+    #[test]
+    fn rehydrate_flag_accepts_one_and_true() {
+        assert!(parse_flag(Some("1")));
+        assert!(parse_flag(Some("true")));
+        assert!(parse_flag(Some("TRUE")));
+        assert!(!parse_flag(Some("0")));
+        assert!(!parse_flag(Some("")));
+        assert!(!parse_flag(None));
+    }
 }

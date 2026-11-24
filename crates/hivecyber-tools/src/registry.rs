@@ -258,6 +258,73 @@ impl SecurityContext {
             .expect("human_approvals lock")
             .contains(category)
     }
+
+    /// Aprobación del operador para UNA llamada concreta (herramienta + argumentos),
+    /// de un solo uso y con caducidad. Sustituye a la concesión por categoría para
+    /// todo el proceso que usaba el gateway.
+    pub fn grant_scoped_approval(
+        &self,
+        category: &str,
+        tool: &str,
+        args: &serde_json::Value,
+        ttl: std::time::Duration,
+    ) {
+        let mut g = scoped_approvals().lock().expect("scoped_approvals lock");
+        let now = std::time::Instant::now();
+        g.retain(|a| a.expires_at > now);
+        g.push(ScopedApproval {
+            category: category.to_string(),
+            tool: tool.to_string(),
+            args_hash: args_hash(args),
+            expires_at: now + ttl,
+        });
+    }
+
+    /// ¿Hay una aprobación vigente para esta categoría y esta llamada exacta?
+    pub fn has_scoped_approval(&self, category: &str, tool: &str, args: &serde_json::Value) -> bool {
+        let h = args_hash(args);
+        let now = std::time::Instant::now();
+        scoped_approvals()
+            .lock()
+            .expect("scoped_approvals lock")
+            .iter()
+            .any(|a| a.expires_at > now && a.category == category && a.tool == tool && a.args_hash == h)
+    }
+
+    /// Consume (un solo uso) las aprobaciones vigentes de esta llamada exacta.
+    pub fn consume_scoped_approvals(&self, tool: &str, args: &serde_json::Value) {
+        let h = args_hash(args);
+        let now = std::time::Instant::now();
+        scoped_approvals()
+            .lock()
+            .expect("scoped_approvals lock")
+            .retain(|a| a.expires_at > now && !(a.tool == tool && a.args_hash == h));
+    }
+
+    /// Descarta todas las aprobaciones acotadas (al activar otra política).
+    pub fn clear_scoped_approvals() {
+        scoped_approvals().lock().expect("scoped_approvals lock").clear();
+    }
+}
+
+struct ScopedApproval {
+    category: String,
+    tool: String,
+    args_hash: u64,
+    expires_at: std::time::Instant,
+}
+
+fn scoped_approvals() -> &'static std::sync::Mutex<Vec<ScopedApproval>> {
+    static S: std::sync::OnceLock<std::sync::Mutex<Vec<ScopedApproval>>> = std::sync::OnceLock::new();
+    S.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// Hash estable dentro del proceso de los argumentos (serde_json ordena las claves).
+pub fn args_hash(args: &serde_json::Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    args.to_string().hash(&mut h);
+    h.finish()
 }
 
 fn validate_target_in_allowlist(target: &str, allowlist: &[String]) -> bool {

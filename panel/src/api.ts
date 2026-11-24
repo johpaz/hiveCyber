@@ -33,6 +33,6 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 export async function openChat(agent: string, thread?: string, rehydrate = false): Promise<WebSocket> {
   const { ticket } = await api<{ ticket: string }>('/ws-ticket', { method: 'POST' });
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const q = new URLSearchParams({ ticket, ...(thread ? { thread } : {}), ...(rehydrate ? { rehydrate: '1' } : {}) });
+  const q = new URLSearchParams({ ticket, ...(thread ? { thread } : {}), ...(rehydrate ? { rehydrate: 'true' } : {}) });
   return new WebSocket(`${proto}://${location.host}/api/chat/${encodeURIComponent(agent)}?${q}`);
 }

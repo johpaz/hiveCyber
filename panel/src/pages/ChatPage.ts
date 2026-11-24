@@ -110,14 +110,15 @@ export class ChatPage extends View<ChatData> {
   }
 
   /** One card per blocked call, showing the exact category + arguments. Single use. */
-  private approvalCard(c: { category: string; tool: string; args: unknown }) {
+  private approvalCard(c: { id?: string; ttl_secs?: number; category: string; tool: string; args: unknown }) {
     const card = el('div', '', 'approval');
     card.append(
       el('b', `Aprobación humana requerida — ${c.category}`),
       el('pre', `${c.tool}(${JSON.stringify(c.args, null, 2)})`),
+      el('small', `Una sola ejecución de esta llamada exacta; vale ${Math.round((c.ttl_secs ?? 300) / 60)} min.`, 'muted'),
     );
     const decide = (type: 'approve' | 'deny') => {
-      this.ws?.send(JSON.stringify({ type, category: c.category }));
+      this.ws?.send(JSON.stringify({ type, id: c.id, category: c.category }));
       card.replaceChildren(el('b', `${type === 'approve' ? 'Aprobado' : 'Denegado'}: ${c.category} → ${c.tool}`, type === 'approve' ? 'ok' : 'bad'));
     };
     const yes = Object.assign(el('button', 'Aprobar', 'primary'), { type: 'button' });

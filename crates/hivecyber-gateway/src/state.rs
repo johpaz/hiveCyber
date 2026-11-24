@@ -82,6 +82,8 @@ pub async fn build_runtime(
     policy: Option<EngagementPolicy>,
     mcp: Option<SharedMcp>,
 ) -> Arc<Runtime> {
+    // Una política nueva nunca hereda aprobaciones acotadas de la anterior.
+    SecurityContext::clear_scoped_approvals();
     let security = Arc::new(SecurityContext {
         unsafe_mode: flags.unsafe_mode,
         allowlist_hosts: vec![],

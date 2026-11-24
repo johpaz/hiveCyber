@@ -192,7 +192,10 @@ impl SecurityContext {
             }
         }
         for c in &acts.approval {
-            if policy.requires_approval(c) && !self.has_human_approval(approval_key(c)) {
+            if policy.requires_approval(c)
+                && !self.has_human_approval(approval_key(c))
+                && !self.has_scoped_approval(approval_key(c), tool_name, args)
+            {
                 return Err(format!(
                     "tool '{}' requiere aprobación humana '{}' (--approve-human {})",
                     tool_name,
