@@ -183,6 +183,17 @@ impl ToolMiddleware {
             };
         }
 
+        // Evento para el panel: solo metadatos (nunca argumentos ni resultados).
+        crate::events::publish(serde_json::json!({
+            "type": "tool",
+            "tool": tool_name,
+            "worker": ctx.worker,
+            "run_id": ctx.run_id,
+            "success": outcome.success,
+            "blocked": outcome.result["status"] == "blocked_pending_approval",
+            "duration_ms": start.elapsed().as_millis() as u64,
+        }));
+
         ToolBatchResult {
             tool_name: tool_name.to_string(),
             success: outcome.success,

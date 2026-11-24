@@ -75,6 +75,7 @@ pub async fn ensure_run(
                 }
                 db.insert(COL_RUNS, &id, run).await?;
             }
+            crate::events::publish(serde_json::json!({"type":"run","run_id":id,"status":RUN_STATUS_RUNNING,"thread_id":thread_id}));
             return Ok(id);
         }
     }
@@ -86,6 +87,7 @@ pub async fn ensure_run(
         }
         db.insert(COL_RUNS, &id, run).await?;
     }
+    crate::events::publish(serde_json::json!({"type":"run","run_id":id,"status":RUN_STATUS_RUNNING,"thread_id":thread_id,"agent_id":agent_id}));
     Ok(id)
 }
 
@@ -126,6 +128,7 @@ pub async fn interrupt_run(db: &HiveDb, run_id: &str) -> Result<()> {
                 obj.insert("status".into(), RUN_STATUS_INTERRUPTED.into());
             }
             db.insert(COL_RUNS, run_id, run).await?;
+            crate::events::publish(serde_json::json!({"type":"run","run_id":run_id,"status":RUN_STATUS_INTERRUPTED}));
         }
     }
     Ok(())
@@ -136,10 +139,28 @@ pub async fn complete_run(db: &HiveDb, run_id: &str) -> Result<()> {
         .get(COL_RUNS, run_id)
         .await
         .ok_or_else(|| anyhow::anyhow!("run not found"))?;
+    if run.get("status").and_then(|v| v.as_str()) == Some("cancelled") {
+        return Ok(()); // una cancelación del operador no se pisa
+    }
     if let Some(obj) = run.as_object_mut() {
         obj.insert("status".into(), RUN_STATUS_COMPLETED.into());
     }
     db.insert(COL_RUNS, run_id, run).await?;
+    crate::events::publish(serde_json::json!({"type":"run","run_id":run_id,"status":RUN_STATUS_COMPLETED}));
+    Ok(())
+}
+
+/// Cancelación pedida por el operador: el run no se puede reanudar solo.
+pub async fn cancel_run(db: &HiveDb, run_id: &str) -> Result<()> {
+    let mut run = db
+        .get(COL_RUNS, run_id)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("run not found"))?;
+    if let Some(obj) = run.as_object_mut() {
+        obj.insert("status".into(), "cancelled".into());
+    }
+    db.insert(COL_RUNS, run_id, run).await?;
+    crate::events::publish(serde_json::json!({"type":"run","run_id":run_id,"status":"cancelled"}));
     Ok(())
 }
 
@@ -157,6 +178,7 @@ pub async fn fail_run(db: &HiveDb, run_id: &str, error: &str) -> Result<()> {
         }
     }
     db.insert(COL_RUNS, run_id, run).await?;
+    crate::events::publish(serde_json::json!({"type":"run","run_id":run_id,"status":RUN_STATUS_FAILED}));
     Ok(())
 }
 

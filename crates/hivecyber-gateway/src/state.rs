@@ -45,6 +45,8 @@ pub struct AppState {
     pub activation_lock: Mutex<()>,
     /// One-shot, short-lived WebSocket tickets (browsers can't set headers on WS).
     pub tickets: std::sync::Mutex<HashMap<String, Instant>>,
+    /// Runs lanzados por `POST /api/runs`: thread_id → tarea que se puede abortar.
+    pub running: std::sync::Mutex<HashMap<String, tokio::task::AbortHandle>>,
 }
 
 pub type Shared = Arc<AppState>;

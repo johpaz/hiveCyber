@@ -11,7 +11,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import { SystemPage, type SystemData } from './pages/SystemPage';
 import { ScopeBannerView } from './views/ScopeBannerView';
 import type { LiveModels } from './ui';
-import type { Activity, Agent, AuditEntry, Dashboard, ModelInfo, PolicyVersion, ProvidersResp, Run, SecurityStatus } from './types';
+import type { Activity, Agent, AuditEntry, Dashboard, ModelInfo, PolicyVersion, ProvidersResp, Run, SecurityStatus, TaskRow } from './types';
 
 class LoginView extends View<{ error: string }> {
   override template() {
@@ -112,8 +112,12 @@ class Shell {
         const [agents, prov, models] = await Promise.all([api<Agent[]>('/agents'), api<ProvidersResp>('/providers'), api<ModelInfo[]>('/models')]);
         return new AgentsPage({ agents, providers: prov.providers.map((p) => p.id), models, defaultProvider: prov.default_provider, live: await this.liveModels() });
       }
-      case 'runs':
-        return new RunsPage(await api<Run[]>('/runs'));
+      case 'runs': {
+        const [runs, tasks, agents] = await Promise.all([api<Run[]>('/runs'), api<TaskRow[]>('/tasks'), api<Agent[]>('/agents')]);
+        const page = new RunsPage({ runs, tasks, agents });
+        this.current = page;
+        return page;
+      }
       case 'ajustes': {
         const [providers, models] = await Promise.all([api<ProvidersResp>('/providers'), api<ModelInfo[]>('/models')]);
         return new SettingsPage({ providers, models, live: await this.liveModels() });

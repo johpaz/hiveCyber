@@ -157,3 +157,124 @@ pub async fn activate_policy(State(s): State<Shared>, Path(version): Path<u64>) 
     *s.runtime.write().await = new_rt;
     Ok(Json(json!({ "activated": version })))
 }
+
+// ---- runs: lanzar / cancelar ------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct StartRunBody {
+    pub prompt: String,
+    pub agent_id: Option<String>,
+}
+
+/// Lanza un run en segundo plano sobre un thread nuevo. Misma política y mismas
+/// compuertas que el chat: sin EngagementPolicy activa no arranca.
+pub async fn start_run(State(s): State<Shared>, Json(b): Json<StartRunBody>) -> ApiResult {
+    let prompt = b.prompt.trim().to_string();
+    if prompt.is_empty() || prompt.len() > 32 * 1024 {
+        return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "prompt vacío o mayor de 32 KiB"));
+    }
+    let rt = s.runtime().await;
+    if rt.security.engagement_policy.is_none() {
+        return Err(err(StatusCode::CONFLICT, "no hay EngagementPolicy activa"));
+    }
+    let agent_id = b.agent_id.unwrap_or_else(|| "caelum".into());
+    let Some(agent) = s.db.get(COL_AGENTS, &agent_id).await else {
+        return Err(err(StatusCode::NOT_FOUND, format!("agent '{agent_id}' not found")));
+    };
+    if agent["enabled"] == false {
+        return Err(err(StatusCode::CONFLICT, format!("agent '{agent_id}' está deshabilitado")));
+    }
+    let thread = uuid::Uuid::new_v4().to_string();
+    let max_iter = agent["max_iterations"].as_u64().unwrap_or(20) as u32;
+    let opts = hivecyber_core::agent::loop_runner::AgentLoopOptions {
+        agent_id: agent_id.clone(),
+        user_message: prompt,
+        thread_id: thread.clone(),
+        max_iterations: max_iter.min(40),
+        security: rt.security.clone(),
+        queue: Some(rt.dispatch.queue()),
+        mcp_manager: rt.mcp.clone(),
+        rehydrate: false,
+    };
+    let _ = audit::append_audit(&s.db, "run_start", &agent_id, "gateway", &thread, &s.flags.operator_id).await;
+    let (db, config) = ((*s.db).clone(), s.config.clone());
+    let st = s.clone();
+    let th = thread.clone();
+    let h = tokio::spawn(async move {
+        let runner = hivecyber_core::agent::AgentLoop::new(db, config);
+        if let Ok(mut rx) = runner.run(opts).await {
+            // Los bloqueos por aprobación se ven en el chat de este thread (Reanudar) o en eventos.
+            while rx.recv().await.is_some() {}
+        }
+        st.running.lock().unwrap().remove(&th);
+    });
+    s.running.lock().unwrap().insert(thread.clone(), h.abort_handle());
+    Ok(Json(json!({ "thread_id": thread, "agent_id": agent_id })))
+}
+
+pub async fn cancel_run(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    let Some(run) = s.db.get(COL_RUNS, &id).await else {
+        return Err(err(StatusCode::NOT_FOUND, format!("run '{id}' not found")));
+    };
+    let thread = run["thread_id"].as_str().unwrap_or("").to_string();
+    if let Some(h) = s.running.lock().unwrap().remove(&thread) {
+        h.abort();
+    }
+    hivecyber_core::agent::run_store::cancel_run(&s.db, &id)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let _ = audit::append_audit(&s.db, "run_cancel", &id, "gateway", &thread, &s.flags.operator_id).await;
+    Ok(Json(json!({ "ok": true, "note": "los jobs de workers ya despachados pueden terminar su tarea actual" })))
+}
+
+// ---- eventos en vivo (SSE) ---------------------------------------------------------
+
+/// Flujo SSE del bus de eventos (runs, tools, aprobaciones). Solo metadatos.
+pub async fn events(
+    State(_s): State<Shared>,
+) -> axum::response::sse::Sse<impl futures::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>> {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    let rx = hivecyber_core::events::subscribe();
+    let stream = futures::stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(v) => {
+                    // Los argumentos de aprobación van solo por el chat autenticado con ticket.
+                    let mut v = v;
+                    if v["type"] == "ApprovalRequired" {
+                        v["args"] = Value::Null;
+                    }
+                    let ev = Event::default().event(v["type"].as_str().unwrap_or("event").to_string()).data(v.to_string());
+                    return Some((Ok(ev), rx));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return None,
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+// ---- tareas delegadas y sus entregas ------------------------------------------------
+
+pub async fn list_tasks(State(s): State<Shared>) -> ApiResult {
+    use hivecyber_core::store::collections::COL_TASKS;
+    let mut v: Vec<Value> = s.db.list(COL_TASKS).await.into_iter().map(|(_, d)| d).collect();
+    v.sort_by(|a, b| b["updated_at"].as_str().unwrap_or("").cmp(a["updated_at"].as_str().unwrap_or("")));
+    v.truncate(100);
+    let v: Vec<Value> = v.into_iter().map(|t| json!({
+        "id": t["id"], "worker_id": t["worker_id"], "status": t["status"],
+        "description": t["task_description"].as_str().map(|d| d.chars().take(200).collect::<String>()),
+        "progress": t["progress"], "updated_at": t["updated_at"],
+    })).collect();
+    Ok(Json(json!(v)))
+}
+
+/// Detalle con la entrega (evidencia + checks de aceptación) del worker.
+pub async fn get_task(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    use hivecyber_core::store::collections::COL_TASKS;
+    match s.db.get(COL_TASKS, &id).await {
+        Some(t) => Ok(Json(t)),
+        None => Err(err(StatusCode::NOT_FOUND, format!("task '{id}' not found"))),
+    }
+}

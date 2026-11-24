@@ -86,3 +86,6 @@ export interface ActivityAgent { id: string; name?: string; role?: string; enabl
 export interface ActivityTask { id: string; worker_id: string; status: string; description?: string | null; progress?: number | null; updated_at?: string }
 export interface ActivityTrace { id: string; agent_id: string; tool_name: string; success?: boolean | null; duration_ms?: number; created_at: string }
 export interface Activity { now: string; agents: ActivityAgent[]; tasks: ActivityTask[]; traces: ActivityTrace[]; running_jobs: number }
+
+export interface TaskRow { id: string; worker_id: string; status: string; description?: string | null; progress?: number | null; updated_at?: string }
+export interface RunsData { runs: Run[]; tasks: TaskRow[]; agents: Agent[] }
