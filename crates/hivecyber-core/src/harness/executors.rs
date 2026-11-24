@@ -261,6 +261,20 @@ impl JobExecutor for WorkerTaskExecutor {
                     format!("Error: {}", result.error.as_deref().unwrap_or("unknown"))
                 };
 
+                // Un worker bloqueado por aprobación humana no puede hablar con el operador:
+                // lo publicamos en el bus para que el gateway lo muestre en el panel.
+                if result.result["status"] == "blocked_pending_approval" {
+                    crate::events::publish(serde_json::json!({
+                        "type": "ApprovalRequired",
+                        "category": result.result["category"],
+                        "tool": result.result["tool"],
+                        "args": result.result["args"],
+                        "origin": "worker",
+                        "worker": worker_id,
+                        "task_id": task_id,
+                    }));
+                }
+
                 if result.success {
                     evidence.push(format!("{}: {}", tool_call.name, result_str));
                     // Tools may attach a typed evidence item (e.g. the dedup

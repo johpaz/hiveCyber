@@ -81,6 +81,32 @@ async fn handle(sock: WebSocket, s: Shared, agent_id: String, thread: String, re
     }
     let _ = out_tx.send(json!({"type":"Ready","agent":agent_id,"thread":thread})).await;
 
+    // Bloqueos de workers (tareas delegadas): llegan por el bus de eventos, no por el stream del turno.
+    let fwd = {
+        let (pending, out) = (pending.clone(), out_tx.clone());
+        let mut rx = hivecyber_core::events::subscribe();
+        tokio::spawn(async move {
+            while let Ok(ev) = rx.recv().await {
+                if ev["type"] != "ApprovalRequired" || ev["origin"] != "worker" {
+                    continue;
+                }
+                let id = uuid::Uuid::new_v4().simple().to_string();
+                if let Some(cat) = ev["category"].as_str() {
+                    pending.lock().unwrap().insert(
+                        id.clone(),
+                        (cat.to_string(), ev["tool"].as_str().unwrap_or("").to_string(), ev["args"].clone()),
+                    );
+                }
+                let mut ev = ev;
+                ev["id"] = json!(id);
+                ev["ttl_secs"] = json!(APPROVAL_TTL.as_secs());
+                if out.send(ev).await.is_err() {
+                    break;
+                }
+            }
+        })
+    };
+
     while let Some(Ok(msg)) = stream.next().await {
         let Message::Text(text) = msg else { continue };
         let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
@@ -112,7 +138,7 @@ async fn handle(sock: WebSocket, s: Shared, agent_id: String, thread: String, re
                     &s.db, "human_approval", &format!("{cat}:{tool}"), "gateway", &thread, &s.flags.operator_id,
                 ).await;
                 let msg = format!(
-                    "[Operador] APROBÓ la categoría '{cat}' para esta llamada exacta (vale 5 min y una sola ejecución). Ejecútala ahora, sin cambiar los argumentos:\n{tool}({args})"
+                    "[Operador] APROBÓ la categoría '{cat}' para esta llamada exacta (vale 5 min y una sola ejecución). Ejecútala ahora, sin cambiar los argumentos (si la bloqueó un worker, vuelve a delegar la tarea con la misma llamada):\n{tool}({args})"
                 );
                 spawn_turn(s.clone(), agent_id.clone(), thread.clone(), msg, out_tx.clone(), false, pending.clone(), permit);
             }
@@ -133,6 +159,7 @@ async fn handle(sock: WebSocket, s: Shared, agent_id: String, thread: String, re
             _ => {}
         }
     }
+    fwd.abort();
     drop(out_tx);
     writer.abort();
 }

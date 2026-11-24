@@ -656,7 +656,10 @@ async fn cmd_chat(db: Arc<HiveDb>, config: &Config, agent_id: &str, security: Ar
         if input == "exit" || input == "quit" {
             break;
         }
+        let mut input = input.to_string();
 
+        'turn: loop {
+        let mut blocked: Vec<(String, String, serde_json::Value)> = Vec::new();
         let loop_runner = AgentLoop::new((*db).clone(), config.clone());
         let max_iter = agent
             .get("max_iterations")
@@ -665,7 +668,7 @@ async fn cmd_chat(db: Arc<HiveDb>, config: &Config, agent_id: &str, security: Ar
 
         let opts = hivecyber_core::agent::loop_runner::AgentLoopOptions {
             agent_id: agent_id.to_string(),
-            user_message: input.to_string(),
+            user_message: input.clone(),
             thread_id: thread_id.clone(),
             max_iterations: std::cmp::min(max_iter, 40),
             security: security.clone(),
@@ -694,6 +697,13 @@ async fn cmd_chat(db: Arc<HiveDb>, config: &Config, agent_id: &str, security: Ar
                 }
                 StreamChunk::ToolResult { name, result } => {
                     eprintln!("[result] {} -> {}", name, result);
+                    if result["status"] == "blocked_pending_approval" {
+                        blocked.push((
+                            result["category"].as_str().unwrap_or("").to_string(),
+                            result["tool"].as_str().unwrap_or("").to_string(),
+                            result["args"].clone(),
+                        ));
+                    }
                 }
                 StreamChunk::Usage { input_tokens, output_tokens } => {
                     eprintln!("[usage] in={} out={}", input_tokens, output_tokens);
@@ -708,6 +718,31 @@ async fn cmd_chat(db: Arc<HiveDb>, config: &Config, agent_id: &str, security: Ar
                     eprintln!("[error] {}", message);
                 }
             }
+        }
+
+        // Aprobación humana interactiva: una llamada exacta, un solo uso, 5 min.
+        if blocked.is_empty() {
+            break 'turn;
+        }
+        let mut followups = Vec::new();
+        for (cat, tool, args) in blocked {
+            eprint!("\n¿Aprobar '{}' para {}({})? Una sola ejecución, 5 min. [s/N] ", cat, tool, args);
+            let mut ans = String::new();
+            reader.read_line(&mut ans).await?;
+            if matches!(ans.trim().to_lowercase().as_str(), "s" | "si" | "sí" | "y" | "yes") {
+                security.grant_scoped_approval(&cat, &tool, &args, std::time::Duration::from_secs(300));
+                let _ = hivecyber_core::security::audit::append_audit(
+                    &db, "human_approval", &format!("{cat}:{tool}"), "cli", &thread_id, &security.operator_id,
+                ).await;
+                followups.push(format!("[Operador] APROBÓ '{cat}' para esta llamada exacta (una sola ejecución). Ejecútala ahora sin cambiar los argumentos:\n{tool}({args})"));
+            } else {
+                let _ = hivecyber_core::security::audit::append_audit(
+                    &db, "human_denial", &cat, "cli", &thread_id, &security.operator_id,
+                ).await;
+                followups.push(format!("[Operador] DENEGÓ '{cat}' para {tool}. No reintentes; propón una alternativa dentro de lo permitido."));
+            }
+        }
+        input = followups.join("\n");
         }
     }
 
@@ -1423,14 +1458,22 @@ async fn cmd_resume(db: Arc<HiveDb>, config: &Config, run_id: &str, security: Ar
     sync_knowledge_to_db(&db, &security).await;
     hivecyber_core::agent::models_catalog::sync_catalog(&db).await;
     let mcp = init_mcp(&db, config).await;
+    // Con dispatcher: los workers delegados avanzan también al reanudar.
+    let dispatch = std::sync::Arc::new(
+        hivecyber_core::harness::DispatchLoop::new((*db).clone(), config.clone())
+            .with_security(security.clone())
+            .with_mcp(mcp.clone()),
+    );
+    install_terminal_hook(db.clone(), config.clone(), security.clone(), dispatch.queue(), mcp.clone());
+    dispatch.clone().start().await;
     let loop_runner = AgentLoop::new((*db).clone(), config.clone());
     let opts = hivecyber_core::agent::loop_runner::AgentLoopOptions {
         agent_id: agent_id.to_string(),
         user_message: "Continua la operacion desde el ultimo checkpoint.".into(),
         thread_id: thread_id.to_string(),
-        max_iterations: 10,
+        max_iterations: 20,
         security: security.clone(),
-        queue: None,
+        queue: Some(dispatch.queue()),
         mcp_manager: mcp,
         rehydrate: true,
     };
@@ -1446,6 +1489,7 @@ async fn cmd_resume(db: Arc<HiveDb>, config: &Config, run_id: &str, security: Ar
         }
     }
 
+    dispatch.stop().await;
     Ok(())
 }
 
