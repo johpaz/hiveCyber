@@ -15,7 +15,7 @@ configurar → definir alcance → operar → auditar. Empieza aquí.
 |---|---|---|
 | Workspace Cargo (7 crates) | — | `cargo build --release` OK |
 | HiveDB documental (15 collections) | 10 | insert/get/delete/list/overwrite |
-| ProviderRegistry (16 providers, base URLs/modelos alineados a Hive) | 31 | Anthropic/Gemini/Ollama custom + OpenAI-compat + hiveagents |
+| ProviderRegistry (16 providers, base URLs/modelos alineados a Hive) | 38 | Adaptador único sobre `hive-agent-core` |
 | ToolRegistry (38 tools base) + `cli_exec` gating | 29+ | base/recon/vulns/exploit/forensics/web/office, `--allow-cli-exec` |
 | SkillLoader (17 skills bundled) | 8 | YAML frontmatter + walkdir |
 | DurableQueue + DispatchLoop | 2 | enqueue/claim/complete/find_pending |
@@ -186,7 +186,7 @@ Ver `.env.example` para todas las API keys soportadas.
 - [docs/mcp.md](docs/mcp.md) — MCP JSON-RPC nativo, transportes stdio + SSE, tool-sync, lifecycle
 - [docs/delegation.md](docs/delegation.md) — Coordinator->worker, DurableQueue, JobDoc, acceptance checks
 - [docs/security.md](docs/security.md) — Politicas estrictas, allowlist, auto-pause/disable, audit log, sesssion timeout
-- [docs/providers.md](docs/providers.md) — 16+ providers, trait LlmProvider, OpenAI-compat adapter
+- [docs/providers.md](docs/providers.md) — 16+ providers, trait LlmProvider, adaptador sobre hive-agent-core
 - [docs/cli.md](docs/cli.md) — Comandos CLI completos
 - [docs/distribution.md](docs/distribution.md) — Distribución por SO, Docker, caveat del sandbox, deps externas
 - [docs/use-cases.md](docs/use-cases.md) — Casos de uso: pentest, OSINT, forense, DFIR, blue team, CTF, reportes

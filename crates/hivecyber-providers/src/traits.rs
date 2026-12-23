@@ -15,6 +15,9 @@ pub enum Content {
     AssistantWithTools {
         text: String,
         tool_calls: Vec<ToolCall>,
+        /// Mensaje original del SDK cuando el proveedor exige su estado de vuelta.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native: Option<Box<hive_agent_core::Message>>,
     },
 }
 
@@ -53,6 +56,9 @@ pub struct LlmResponse {
     pub stop_reason: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Ver `Content::AssistantWithTools::native`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<Box<hive_agent_core::Message>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +93,7 @@ impl LlmResponse {
             Content::AssistantWithTools {
                 text,
                 tool_calls: self.tool_calls.clone(),
+                native: self.native.clone(),
             }
         }
     }

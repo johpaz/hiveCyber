@@ -16,3 +16,5 @@ async-trait = { workspace = true }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots", "connect"] }
 futures = { workspace = true }
 reqwest = { workspace = true }
+# Solo para fijar el motor criptográfico de `wss://` (ver `connect_server`).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

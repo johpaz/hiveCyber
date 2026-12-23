@@ -307,6 +307,7 @@ async fn main() -> anyhow::Result<()> {
     // Home visible para el estado compartido entre procesos (rate limit y audit
     // bajo `<home>/state`) y para los subprocesos que herede.
     std::env::set_var("HIVECYBER_HOME", &config.home_dir);
+    hivecyber_providers::log_refusals_to(PathBuf::from(&config.home_dir).join("logs/provider-refusals.jsonl"));
     let db_path = PathBuf::from(&config.home_dir).join("db");
 
     let db = Arc::new(HiveDb::open(&db_path).await?);

@@ -91,3 +91,18 @@ async fn ws_transport_connects_lists_and_calls() {
 
     server.abort();
 }
+
+/// `wss://` no debe entrar en pánico aunque el binario enlace dos motores criptográficos de rustls
+/// (ring por tungstenite, aws-lc por el SDK de Hive): el fallo de TLS tiene que ser un error normal.
+#[tokio::test]
+async fn wss_handshake_failure_is_an_error_not_a_panic() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("wss://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = listener.accept().await;
+    });
+    let mut mgr = McpClientManager::new();
+    let cfg = serde_json::from_value(serde_json::json!({"transport":"wss","url":url})).unwrap();
+    mgr.register("tls", cfg);
+    assert!(mgr.connect_server("tls").await.is_err());
+}

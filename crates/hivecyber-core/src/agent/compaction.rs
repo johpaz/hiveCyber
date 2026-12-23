@@ -34,7 +34,11 @@ pub fn estimate_message_tokens(m: &Message) -> usize {
     let chars = match &m.content {
         Content::Text(s) => s.len(),
         Content::ToolResult { tool_name, content, .. } => tool_name.len() + content.len(),
-        Content::AssistantWithTools { text, tool_calls } => {
+        // El mensaje original es lo que se reenvía: incluye el razonamiento del proveedor.
+        Content::AssistantWithTools { native: Some(native), .. } => {
+            serde_json::to_string(native).map_or(0, |s| s.len())
+        }
+        Content::AssistantWithTools { text, tool_calls, native: None } => {
             let args: usize = tool_calls
                 .iter()
                 .map(|t| t.name.len() + t.arguments.to_string().len())
@@ -125,7 +129,7 @@ pub fn extractive_summary(messages: &[Message]) -> String {
             Content::ToolResult { tool_name, content, .. } => {
                 format!("- tool[{}] → {}", tool_name, snippet(content, 160))
             }
-            Content::AssistantWithTools { text, tool_calls } => {
+            Content::AssistantWithTools { text, tool_calls, .. } => {
                 let names: Vec<&str> = tool_calls.iter().map(|t| t.name.as_str()).collect();
                 format!("- assistant llamó [{}] {}", names.join(", "), snippet(text, 120))
             }
@@ -224,6 +228,7 @@ mod tests {
             content: Content::AssistantWithTools {
                 text: t.into(),
                 tool_calls: vec![ToolCall { id: "c1".into(), name: tool.into(), arguments: serde_json::json!({}) }],
+                native: None,
             },
         }
     }
@@ -306,6 +311,7 @@ mod tests {
                 stop_reason: "end_turn".into(),
                 input_tokens: 0,
                 output_tokens: 0,
+                native: None,
             })
         }
     }

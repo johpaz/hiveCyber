@@ -99,6 +99,7 @@ async fn main() -> anyhow::Result<()> {
         anyhow::bail!("refusing to bind '{host}': use --allow-non-loopback only if you really mean to expose the gateway");
     }
 
+    hivecyber_providers::log_refusals_to(PathBuf::from(&config.home_dir).join("logs/provider-refusals.jsonl"));
     let db = Arc::new(HiveDb::open(&PathBuf::from(&config.home_dir).join("db")).await?);
     hivecyber_core::settings::Settings::load(&db).await.apply_to_config(&mut config);
 

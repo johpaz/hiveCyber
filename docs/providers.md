@@ -22,7 +22,8 @@ pub struct Message {
 
 pub enum Content {
     Text(String),
-    ToolResult { tool_call_id, content },
+    ToolResult { tool_call_id, tool_name, content },
+    AssistantWithTools { text, tool_calls, native },  // native: estado que el proveedor exige de vuelta
 }
 
 pub struct LlmResponse {
@@ -34,91 +35,35 @@ pub struct LlmResponse {
 }
 ```
 
-## Providers implementados (16+)
+## Adaptador (`crates/hivecyber-providers/src/sdk.rs`)
 
-### Custom (3)
+Los 16 providers pasan por un único adaptador, `SdkProvider`, sobre el crate publicado
+[`hive-agent-core`](https://crates.io/crates/hive-agent-core). El SDK pone el protocolo, el perfil
+de cada proveedor (nombres de tools, esquemas, `reasoning_content`, cabeceras) y los reintentos.
 
-Estos tienen adapters especificos porque su API difiere de OpenAI:
+| provider | protocolo | ruta que se añade a la base URL |
+|---|---|---|
+| anthropic | Messages, `anthropic-version: 2026-10-21` | `/messages` |
+| gemini | `streamGenerateContent`, clave en `x-goog-api-key` | `/models/{model}:…` |
+| ollama | nativo, `num_ctx` 16384, con tools | `/api/chat` |
+| los otros 13 | Chat Completions | `/chat/completions` |
 
-- **Anthropic** (`crates/hivecyber-providers/src/anthropic.rs`)
-  - Endpoint: `POST https://api.anthropic.com/v1/messages`
-  - Headers: `x-api-key`, `anthropic-version: 2023-06-01`
-  - Request: `{model, max_tokens, system, messages, tools}`
-  - Response: `content: [{type: "text"|"tool_use", ...}]`, `stop_reason`, `usage`
+IDs, base URLs y modelos por defecto: `registry.rs` (iguales a Hive). La base URL se acepta con o
+sin segmento de versión (`…/v1`, `…/v4`); si falta se añade.
 
-- **Gemini** (`crates/hivecyber-providers/src/gemini.rs`)
-  - Endpoint: `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}`
-  - Request: `{contents: [{role, parts: [{text}]}], system_instruction: {parts}, generation_config: {max_output_tokens}}`
-  - Response: `{candidates: [{content: {parts: [{text}]}, finish_reason}], usage_metadata}`
+Comportamiento:
 
-- **Ollama** (`crates/hivecyber-providers/src/ollama.rs`)
-  - Endpoint: `POST http://localhost:11434/api/chat`
-  - Request: `{model, messages: [{role, content}], stream: false, options: {num_ctx}}`
-  - Response: `{message: {role, content}, done}`
+- En streaming; si el servidor lo ignora y contesta JSON, se repite la petición sin él. Timeout: 300 s (Ollama 900 s).
+- Se reintenta (hasta 3 intentos) solo lo que con certeza no se procesó: conexión no abierta, 429 y 503.
+- En endpoints locales se envía `chat_template_kwargs.enable_thinking=false`.
+- Una respuesta cortada por el límite de salida o con argumentos JSON inválidos llega al loop
+  (`stop_reason: "length"` o argumentos `null`). En Anthropic, el corte por límite es un error.
+- El texto con que un proveedor rechaza una petición no aparece en el error; queda en
+  `$HIVECYBER_HOME/logs/provider-refusals.jsonl` (0600).
 
-### OpenAI-compat (13)
-
-Usan un unico adapter `OpenAiCompatProvider` con `base_url` custom:
-
-| provider_id | base_url | default_model | api_key_env |
-|---|---|---|---|
-| openai | https://api.openai.com | gpt-4o | OPENAI_API_KEY |
-| groq | https://api.groq.com/openai | llama-3.3-70b-versatile | GROQ_API_KEY |
-| mistral | https://api.mistral.ai/v1 | mistral-large-latest | MISTRAL_API_KEY |
-| openrouter | https://openrouter.ai/api/v1 | anthropic/claude-sonnet-4 | OPENROUTER_API_KEY |
-| deepseek | https://api.deepseek.com/v1 | deepseek-chat | DEEPSEEK_API_KEY |
-| kimi | https://api.moonshot.cn/v1 | moonshot-v1-128k | KIMI_API_KEY |
-| nvidia | https://integrate.api.nvidia.com/v1 | meta/llama-3.1-405b-instruct | NVIDIA_API_KEY |
-| qwen | https://dashscope.aliyuncs.com/compatible-mode/v1 | qwen-max | QWEN_API_KEY |
-| minimax | https://api.minimax.chat/v1 | abab6.5s-chat | MINIMAX_API_KEY |
-| zai | https://api.z.ai/api/paas/v4 | glm-4-plus | ZAI_API_KEY |
-| modelscope | https://api-inference.modelscope.cn/v1 | Qwen/Qwen2.5-72B-Instruct | MODELSCOPE_API_KEY |
-| opencode_go | https://opencode.ai/zen/go | kimi-k2.6 | OPENCODE_GO_API_KEY |
-| hiveagents | https://api.hiveagents.ai/v1 | hive-max | HIVEAGENTS_API_KEY |
-
-OpenAI-compat request:
-```json
-{
-  "model": "gpt-4o",
-  "max_tokens": 8192,
-  "messages": [{"role": "system", "content": "..."}, {"role": "user", "content": "..."}],
-  "tools": [{"type": "function", "function": {"name": "...", "description": "...", "parameters": {...}}}]
-}
-```
-
-Response:
-```json
-{
-  "choices": [{
-    "message": {
-      "content": "...",
-      "tool_calls": [{"id": "call_1", "function": {"name": "nmap", "arguments": "{\"target\":\"10.0.0.5\"}"}}]
-    },
-    "finish_reason": "stop|tool_calls"
-  }],
-  "usage": {"prompt_tokens": 50, "completion_tokens": 20}
-}
-```
-
-## ProviderRegistry (`crates/hivecyber-providers/src/registry.rs`)
-
-```rust
-pub struct ProviderRegistry {
-    configs: Vec<ProviderConfig>,
-}
-
-impl ProviderRegistry {
-    pub fn new() -> Self;
-    pub fn list_providers(&self) -> Vec<String>;
-    pub fn get(&self, provider_id, model, api_key) -> Option<Arc<dyn LlmProvider>>;
-    pub fn get_default_api_key(provider_id) -> Option<String>;
-    pub fn create_all() -> Self;
-}
-```
-
-`get` retorna `Arc<dyn LlmProvider>`:
-- Si `cfg.custom` -> construye adapter especifico (Anthropic/Gemini/Ollama)
-- Si `!cfg.custom` -> construye `OpenAiCompatProvider::new(api_key, model, base_url)`
+Límite conocido: `hive-agent-core` 0.1.4 rechaza los bloques `thinking` que los modelos Claude 5.x
+devuelven por defecto, así que con ellos la llamada falla cuando el modelo razona. El adaptador
+anterior tampoco los leía. Lo fija la prueba `anthropic_thinking_blocks_are_not_supported_yet`.
 
 ## Resolucion en el agent loop
 
@@ -156,7 +101,7 @@ No hay comando `providers` explicito. La verificacion se hace via tests:
 
 ```bash
 cargo test -p hivecyber-providers
-# 29 tests covering all 16 providers + API key env + serialization
+# registro, claves por entorno y peticiones contra un servidor falso (tests/wire.rs)
 ```
 
 Para usar un provider especifico:

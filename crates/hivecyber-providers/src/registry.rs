@@ -12,7 +12,6 @@ struct ProviderConfig {
     base_url: String,
     default_model: String,
     api_key_env: String,
-    custom: bool,
 }
 
 impl ProviderRegistry {
@@ -23,105 +22,90 @@ impl ProviderRegistry {
                 base_url: "https://api.anthropic.com".into(),
                 default_model: "claude-sonnet-5".into(),
                 api_key_env: "ANTHROPIC_API_KEY".into(),
-                custom: true,
             },
             ProviderConfig {
                 id: "openai".into(),
                 base_url: "https://api.openai.com".into(),
                 default_model: "gpt-4o".into(),
                 api_key_env: "OPENAI_API_KEY".into(),
-                custom: false,
             },
             ProviderConfig {
                 id: "gemini".into(),
                 base_url: "https://generativelanguage.googleapis.com".into(),
                 default_model: "gemini-3.6-flash".into(),
                 api_key_env: "GEMINI_API_KEY".into(),
-                custom: true,
             },
             ProviderConfig {
                 id: "ollama".into(),
                 base_url: "http://localhost:11434".into(),
                 default_model: "llama3.2".into(),
                 api_key_env: "OLLAMA_API_KEY".into(),
-                custom: true,
             },
             ProviderConfig {
                 id: "groq".into(),
                 base_url: "https://api.groq.com/openai/v1".into(),
                 default_model: "llama-3.3-70b-versatile".into(),
                 api_key_env: "GROQ_API_KEY".into(),
-                custom: false,
             },
             ProviderConfig {
                 id: "mistral".into(),
                 base_url: "https://api.mistral.ai/v1".into(),
                 default_model: "mistral-large-latest".into(),
                 api_key_env: "MISTRAL_API_KEY".into(),
-                custom: false,
             },
             ProviderConfig {
                 id: "openrouter".into(),
                 base_url: "https://openrouter.ai/api/v1".into(),
                 default_model: "anthropic/claude-sonnet-4".into(),
                 api_key_env: "OPENROUTER_API_KEY".into(),
-                custom: false,
             },
             ProviderConfig {
                 id: "deepseek".into(),
                 base_url: "https://api.deepseek.com/v1".into(),
                 default_model: "deepseek-chat".into(),
                 api_key_env: "DEEPSEEK_API_KEY".into(),
-                custom: false,
             },
             ProviderConfig {
                 id: "kimi".into(),
                 base_url: "https://api.moonshot.ai/v1".into(),
                 default_model: "kimi-k2.5".into(),
                 api_key_env: "KIMI_API_KEY".into(),
-                custom: false,
             },
             ProviderConfig {
                 id: "nvidia".into(),
                 base_url: "https://integrate.api.nvidia.com/v1".into(),
                 default_model: "meta/llama-3.1-405b-instruct".into(),
                 api_key_env: "NVIDIA_API_KEY".into(),
-                custom: false,
             },
             ProviderConfig {
                 id: "qwen".into(),
                 base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".into(),
                 default_model: "qwen-max".into(),
                 api_key_env: "QWEN_API_KEY".into(),
-                custom: false,
             },
             ProviderConfig {
                 id: "minimax".into(),
                 base_url: "https://api.minimaxi.com/v1".into(),
                 default_model: "abab6.5s-chat".into(),
                 api_key_env: "MINIMAX_API_KEY".into(),
-                custom: false,
             },
             ProviderConfig {
                 id: "z-ai".into(),
                 base_url: "https://api.z.ai/api/paas/v4".into(),
                 default_model: "glm-4-plus".into(),
                 api_key_env: "ZAI_API_KEY".into(),
-                custom: false,
             },
             ProviderConfig {
                 id: "modelscope".into(),
                 base_url: "https://api-inference.modelscope.ai/v1".into(),
                 default_model: "Qwen/Qwen2.5-72B-Instruct".into(),
                 api_key_env: "MODELSCOPE_API_KEY".into(),
-                custom: false,
             },
             ProviderConfig {
                 id: "opencode-go".into(),
                 base_url: "https://opencode.ai/zen/go/v1".into(),
                 default_model: "kimi-k2.6".into(),
                 api_key_env: "OPENCODE_GO_API_KEY".into(),
-                custom: false,
             },
             ProviderConfig {
                 id: "hiveagents".into(),
@@ -129,7 +113,6 @@ impl ProviderRegistry {
                 base_url: "http://127.0.0.1:3002/v1".into(),
                 default_model: "cybertiel-35b".into(),
                 api_key_env: "HIVEAGENTS_API_KEY".into(),
-                custom: false,
             },
         ];
 
@@ -193,27 +176,12 @@ impl ProviderRegistry {
             model.to_string()
         };
 
-        if cfg.custom {
-            match cfg.id.as_str() {
-                "anthropic" => Some(Arc::new(crate::anthropic::AnthropicProvider::new(api_key, &model))),
-                "gemini" => Some(Arc::new(crate::gemini::GeminiProvider::new(api_key, &model))),
-                "ollama" => Some(Arc::new(crate::ollama::OllamaProvider::new(
-                    &model,
-                    Some(&cfg.base_url),
-                ))),
-                _ => Some(Arc::new(crate::openai_compat::OpenAiCompatProvider::new(
-                    api_key,
-                    &model,
-                    &cfg.base_url,
-                ))),
-            }
-        } else {
-            Some(Arc::new(crate::openai_compat::OpenAiCompatProvider::new(
-                api_key,
-                &model,
-                &cfg.base_url,
-            )))
-        }
+        Some(Arc::new(crate::sdk::SdkProvider::new(
+            &cfg.id,
+            api_key,
+            &model,
+            &cfg.base_url,
+        )))
     }
 
     pub fn get_default_api_key(provider_id: &str) -> Option<String> {

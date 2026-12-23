@@ -23,40 +23,6 @@ fn test_registry_lists_all_16_providers() {
 }
 
 #[test]
-fn test_anthropic_provider_constructs() {
-    let p = crate::anthropic::AnthropicProvider::new("sk-test-fake", "claude-sonnet-4-20250514");
-    let _ = p;
-}
-
-#[test]
-fn test_gemini_provider_constructs() {
-    let p = crate::gemini::GeminiProvider::new("fake-key", "gemini-3.6-flash");
-    let _ = p;
-}
-
-#[test]
-fn test_ollama_provider_constructs_default() {
-    let p = crate::ollama::OllamaProvider::default();
-    let _ = p;
-}
-
-#[test]
-fn test_ollama_provider_custom_url() {
-    let p = crate::ollama::OllamaProvider::new("qwen2.5", Some("http://192.168.1.10:11434"));
-    let _ = p;
-}
-
-#[test]
-fn test_openai_compat_provider_constructs() {
-    let p = crate::openai_compat::OpenAiCompatProvider::new(
-        "sk-fake",
-        "gpt-4o",
-        "https://api.openai.com",
-    );
-    let _ = p;
-}
-
-#[test]
 fn test_registry_get_anthropic() {
     let reg = ProviderRegistry::new();
     let client = reg.get("anthropic", "claude-sonnet-4", "sk-fake");
@@ -206,6 +172,7 @@ fn test_llm_response_content_text_extracts_text() {
         stop_reason: "end_turn".into(),
         input_tokens: 10,
         output_tokens: 5,
+        native: None,
     };
     assert_eq!(resp.content_text(), Some("hello world".into()));
 }
@@ -228,6 +195,7 @@ fn test_llm_response_tool_calls_extracted() {
         stop_reason: "tool_use".into(),
         input_tokens: 50,
         output_tokens: 20,
+        native: None,
     };
     assert_eq!(resp.tool_calls().len(), 1);
     assert_eq!(resp.tool_calls()[0].name, "nmap");
@@ -252,10 +220,11 @@ fn test_to_content_preserves_tool_calls() {
         stop_reason: "tool_use".into(),
         input_tokens: 10,
         output_tokens: 5,
+        native: None,
     };
 
     match resp.to_content() {
-        Content::AssistantWithTools { text, tool_calls } => {
+        Content::AssistantWithTools { text, tool_calls, .. } => {
             assert_eq!(text, "analizando");
             assert_eq!(tool_calls.len(), 1);
             assert_eq!(tool_calls[0].name, "fs_read");
@@ -273,6 +242,7 @@ fn test_to_content_plain_text_without_tools() {
         stop_reason: "end_turn".into(),
         input_tokens: 1,
         output_tokens: 1,
+        native: None,
     };
     match resp.to_content() {
         Content::Text(t) => assert_eq!(t, "listo"),

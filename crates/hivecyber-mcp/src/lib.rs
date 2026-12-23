@@ -184,6 +184,10 @@ impl McpClientManager {
                     .ok_or_else(|| anyhow::anyhow!("websocket transport requires url"))?;
                 info!("MCP server '{}' connecting via websocket: {}", name, url);
 
+                // El binario enlaza dos motores de rustls (ring aquí, aws-lc por el SDK de Hive) y
+                // tungstenite entra en pánico si nadie elige. Err = ya había uno elegido.
+                let _ = rustls::crypto::ring::default_provider().install_default();
+
                 let mut request = url
                     .into_client_request()
                     .with_context(|| format!("invalid ws url: {}", name))?;
