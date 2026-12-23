@@ -71,18 +71,17 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn load_or_create_token(home: &str) -> anyhow::Result<String> {
-    use std::os::unix::fs::PermissionsExt;
     let path = PathBuf::from(home).join("gateway.token");
     if let Ok(t) = std::fs::read_to_string(&path) {
         let t = t.trim().to_string();
         if t.len() >= 32 {
             return Ok(t);
         }
+        std::fs::remove_file(&path)?;
     }
     let token: String = (0..2).map(|_| uuid::Uuid::new_v4().simple().to_string()).collect();
     std::fs::create_dir_all(home)?;
-    std::fs::write(&path, &token)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    hivecyber_core::artifacts::write_private(&path, token.as_bytes())?;
     Ok(token)
 }
 
@@ -90,6 +89,7 @@ fn load_or_create_token(home: &str) -> anyhow::Result<String> {
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
     let args = Args::parse();
+    hivecyber_tools::process::kill_all_on_exit_signal();
 
     let mut config = Config::default();
     let host = args.host.clone().unwrap_or_else(|| config.gateway.host.clone());

@@ -56,7 +56,9 @@ aplica `nft -f`, imprime la tabla activa, y hace `exec runuser -u hive -- hivecy
 ## Capas de defensa
 
 1. **Gate in-process** (`--require-policy`): rechaza operar sin política; `validate_target`
-   aplica allowlist/exclusiones/rutas/métodos/ventanas/rate por cada llamada.
+   aplica allowlist/exclusiones/rutas/métodos/ventanas/rate por cada llamada, y otra vez en cada
+   redirección de `web_fetch`/`web_head`. Las rutas se comparan también decodificadas: `/app/..%2fadmin`
+   no pasa una regla `/app/**`.
 2. **Firewall de egreso (kernel)**: default-deny; solo targets + DNS + infra permitida.
    Cubre tools de socket crudo y el subproceso worker sandboxeado.
 

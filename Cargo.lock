@@ -1336,6 +1336,7 @@ dependencies = [
  "calamine",
  "chrono",
  "docx-rs",
+ "libc",
  "pdf-extract",
  "printpdf",
  "regex",

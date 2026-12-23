@@ -11,6 +11,7 @@ pub mod registry;
 pub mod engagement;
 pub mod egress;
 pub mod policy_gate;
+pub mod process;
 pub mod findings;
 pub mod webrecon;
 pub mod shared_state;

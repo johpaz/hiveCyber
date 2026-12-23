@@ -174,7 +174,7 @@ impl ProvidersPage {
 impl Render for ProvidersPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut ps = arr(&self.data["providers"]);
-        ps.sort_by_key(|p| (p["is_default"] != true, p["key_set"] != true, raw(p, "id")));
+        ps.sort_by_key(|p| (p["is_default"] != true, raw(p, "id") != LOCAL, p["key_set"] != true, raw(p, "id")));
         let cards: Vec<_> = ps.iter().filter_map(|p| self.card(p, cx)).collect();
         let body = v_flex().gap_4()
             .when_some(self.error.clone(), |d, e| d.child(div().text_color(c(BAD)).child(e)))

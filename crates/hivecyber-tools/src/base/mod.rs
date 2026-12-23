@@ -538,11 +538,7 @@ impl Tool for WebFetch {
             strip_html(&text)
         };
 
-        let truncated = if content.len() > 50000 {
-            format!("{}...(truncated)", &content[..50000])
-        } else {
-            content
-        };
+        let truncated = cap_str(content, 50_000, "...(truncated)");
 
         Ok(json!({
             "url": url,
@@ -1047,7 +1043,7 @@ pub fn quoted_cmd(bin: &str, args: &[String]) -> String {
     c
 }
 
-fn cap_str(s: String, max: usize, tail: &str) -> String {
+pub(crate) fn cap_str(s: String, max: usize, tail: &str) -> String {
     if s.len() <= max {
         return s;
     }
@@ -1064,17 +1060,7 @@ pub(crate) async fn run_bash(command: &str, cwd: &str, timeout_secs: u64) -> Res
     let mut cmd = tokio::process::Command::new("bash");
     cmd.arg("-c").arg(command);
     cmd.current_dir(cwd);
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
-    cmd.kill_on_drop(true);
-
-    let child = cmd.spawn()?;
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(timeout_secs),
-        child.wait_with_output(),
-    )
-    .await
-    .map_err(|_| anyhow!("command timed out after {}s", timeout_secs))??;
+    let output = crate::process::run(&mut cmd, "command", timeout_secs).await??;
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();

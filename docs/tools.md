@@ -77,6 +77,11 @@ Validacion:
 - `web_fetch { url, format }` -> descarga URL, strip HTML si format="text"
 - `cli_exec { command, cwd, timeout_seconds }` -> ejecuta con denylist + dangerous check
 
+Al agotarse `timeout_seconds`, cancelar el run o parar el programa se termina el comando con todo lo
+que haya lanzado (`tools/src/process.rs`); dentro del sandbox lo hace el orquestador, que termina el
+grupo de procesos del worker al acabar cada llamada, así que tampoco quedan tareas en segundo plano.
+El error de timeout incluye la salida parcial.
+
 ### Recon (`tools/src/recon/mod.rs`)
 
 - `nmap { target, flags, timeout_seconds }` -> valida target + cli_exec

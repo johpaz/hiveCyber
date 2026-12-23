@@ -235,15 +235,18 @@ impl EngagementPolicy {
         MatchOutcome { rule, excluded }
     }
 
+    /// Si la regla admite la ruta (sin rutas declaradas, todas).
+    pub(crate) fn path_allowed(rule: &TargetRule, path: &str) -> bool {
+        rule.paths.is_empty() || rule.paths.iter().any(|p| path_matches(p, path))
+    }
+
     pub fn request_allowed(&self, host: &str, path: &str, method: &str) -> Result<&TargetRule, String> {
         let outcome = self.target_allowed(host);
         if let Some(rule) = outcome.rule {
             if outcome.excluded {
                 return Err(format!("target '{}' is excluded by policy", host));
             }
-            if !rule.paths.is_empty()
-                && !rule.paths.iter().any(|p| path_matches(p, path))
-            {
+            if !Self::path_allowed(rule, path) {
                 return Err(format!(
                     "path '{}' not allowed for host '{}' (permited: {:?})",
                     path, host, rule.paths
@@ -424,8 +427,68 @@ fn ip_in_cidr(ip: IpAddr, prefix: IpAddr, mask_len: u32) -> bool {
 
 fn path_matches(pattern: &str, path: &str) -> bool {
     let p = pattern.trim_start_matches('/');
-    let t = path.trim_start_matches('/');
-    glob_match(p, t)
+    let matches = |t: &str| glob_match(p, t.trim_start_matches('/'));
+    if !matches(path) {
+        return false;
+    }
+    // Un servidor puede decodificar la ruta y subir de carpeta: `/app/..%2fadmin` acaba en
+    // `/admin`. Si alguna lectura decodificada sube, también tiene que caer dentro del patrón.
+    let mut form = path.to_string();
+    for _ in 0..5 {
+        if let Some(resolved) = resolve_dots(&form) {
+            if !matches(&resolved) {
+                return false;
+            }
+        }
+        let next = percent_decode_path(&form);
+        if next == form {
+            return true;
+        }
+        form = next;
+    }
+    false
+}
+
+/// Ruta sin segmentos `.` ni `..` (`\\` cuenta como `/`); `None` si no había ninguno.
+fn resolve_dots(path: &str) -> Option<String> {
+    let path = path.replace('\\', "/");
+    let mut dots = false;
+    let mut out: Vec<&str> = Vec::new();
+    let mut segments = path.trim_start_matches('/').split('/').peekable();
+    while let Some(segment) = segments.next() {
+        if matches!(segment, "." | "..") {
+            dots = true;
+            if segment == ".." {
+                out.pop();
+            }
+            if segments.peek().is_none() {
+                out.push("");
+            }
+        } else {
+            out.push(segment);
+        }
+    }
+    dots.then(|| out.join("/"))
+}
+
+fn percent_decode_path(path: &str) -> String {
+    let hex = |b: Option<&u8>| b.and_then(|b| (*b as char).to_digit(16)).map(|d| d as u8);
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match (bytes[i], hex(bytes.get(i + 1)), hex(bytes.get(i + 2))) {
+            (b'%', Some(hi), Some(lo)) => {
+                out.push(hi * 16 + lo);
+                i += 3;
+            }
+            (b, ..) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn glob_match(pattern: &str, text: &str) -> bool {

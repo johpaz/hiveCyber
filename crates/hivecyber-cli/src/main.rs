@@ -303,6 +303,11 @@ async fn main() -> anyhow::Result<()> {
         std::process::exit(code);
     }
 
+    // El daemon tiene su propia parada ordenada y termina los comandos al salir.
+    if !matches!(cli.command, Commands::Daemon) {
+        hivecyber_tools::process::kill_all_on_exit_signal();
+    }
+
     let mut config = Config::default();
     // Home visible para el estado compartido entre procesos (rate limit y audit
     // bajo `<home>/state`) y para los subprocesos que herede.
@@ -887,6 +892,7 @@ async fn cmd_daemon(
     ctrl_c.abort();
     term.abort();
     dispatch.stop().await;
+    hivecyber_tools::process::kill_all();
     println!("hivecyber daemon: apagando");
     Ok(())
 }

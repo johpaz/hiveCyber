@@ -4,6 +4,7 @@
 
 mod api;
 mod gateway;
+mod hive3d;
 mod pages;
 mod policy;
 mod shell;

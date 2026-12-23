@@ -78,6 +78,9 @@ pub fn raw(v: &Value, k: &str) -> String {
 pub fn arr(v: &Value) -> Vec<Value> {
     v.as_array().cloned().unwrap_or_default()
 }
+pub fn count(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
 pub fn cut(t: &str, n: usize) -> String {
     if t.chars().count() <= n { t.into() } else { t.chars().take(n).chain(['…']).collect() }
 }
@@ -115,7 +118,7 @@ pub fn heading(t: &str) -> Div {
     div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(c(MUTED)).child(t.to_uppercase())
 }
 pub fn mono(t: impl Into<SharedString>) -> Div {
-    div().font_family("monospace").text_xs().child(t.into())
+    div().font_family("Noto Sans Mono").text_xs().child(t.into())
 }
 pub fn card() -> Div {
     v_flex().w_full().p_4().gap_3().rounded_lg().bg(c(PANEL)).border_1().border_color(c(LINE))

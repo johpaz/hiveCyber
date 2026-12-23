@@ -292,12 +292,14 @@ async fn dispatch_to_worker(
     let bin = std::env::var("HIVECYBER_WORKER_BIN")
         .unwrap_or_else(|_| "hivecyber-worker".to_string());
 
-    let mut cmd = match Command::new(&bin).stdin(std::process::Stdio::piped())
+    // El worker encabeza un grupo de procesos: su seccomp no le deja terminar lo que lanza ni a
+    // eso salir del grupo, así que lo termina este lado, también si se cancela la llamada.
+    let mut command = Command::new(&bin);
+    command.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
-        Ok(c) => c,
+        .stderr(std::process::Stdio::null());
+    let mut worker = match hivecyber_tools::process::ProcessGroup::spawn(&mut command) {
+        Ok(w) => w,
         Err(e) => {
             return ToolOutcome {
                 success: false,
@@ -331,7 +333,7 @@ async fn dispatch_to_worker(
         },
     });
 
-    let stdin = match cmd.stdin.take() {
+    let stdin = match worker.child.stdin.take() {
         Some(s) => s,
         None => {
             return ToolOutcome {
@@ -341,7 +343,7 @@ async fn dispatch_to_worker(
             };
         }
     };
-    let stdout = match cmd.stdout.take() {
+    let stdout = match worker.child.stdout.take() {
         Some(s) => s,
         None => {
             return ToolOutcome {
@@ -375,7 +377,8 @@ async fn dispatch_to_worker(
     )
     .await;
 
-    let _ = cmd.kill().await;
+    worker.kill();
+    let _ = worker.child.kill().await;
 
     match io {
         Ok(Ok(n)) if n > 0 => match serde_json::from_str::<serde_json::Value>(&line) {

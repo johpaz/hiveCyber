@@ -51,7 +51,7 @@ impl Render for DashboardPage {
                     .flex_wrap()
                     .gap_4()
                     .child(self.tile("t-scope", "Alcance", if scope { s(&d["scope"], "program") } else { "Sin política".into() },
-                        if scope { format!("{} reglas activas", n("scope", "targets")) } else { "Define y activa una para operar".into() },
+                        if scope { count(n("scope", "targets"), "regla activa", "reglas activas") } else { "Define y activa una para operar".into() },
                         if scope { OK } else { WARN }, Page::Policy, cx))
                     .child(self.tile("t-run", "Runs en curso", n("runs", "running").to_string(), format!("{} completados", n("runs", "completed")), ACC, Page::Runs, cx))
                     .child(self.tile("t-int", "Requieren atención", (n("runs", "interrupted") + n("runs", "failed")).to_string(),
@@ -59,7 +59,7 @@ impl Render for DashboardPage {
                         if n("runs", "interrupted") + n("runs", "failed") > 0 { WARN } else { MUTED }, Page::Runs, cx))
                     .child(self.tile("t-ag", "Agentes activos", format!("{}/{}", n("agents", "enabled"), n("agents", "total")), "Coordinador y workers".into(), ACC2, Page::Agents, cx))
                     .child(self.tile("t-aud", "Auditoría", if ok { "Íntegra".into() } else { "ROTA".into() },
-                        if ok { format!("{} entradas encadenadas", n("audit", "entries")) } else { format!("{} errores en la cadena", n("audit", "errors")) },
+                        if ok { count(n("audit", "entries"), "entrada encadenada", "entradas encadenadas") } else { count(n("audit", "errors"), "error en la cadena", "errores en la cadena") },
                         if ok { OK } else { BAD }, Page::Audit, cx)),
             )
         };

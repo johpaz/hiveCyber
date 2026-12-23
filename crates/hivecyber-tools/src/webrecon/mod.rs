@@ -332,17 +332,15 @@ impl Tool for WebReconTool {
         // 3) ejecución directa, sin shell.
         let mut cmd = tokio::process::Command::new(self.bin);
         cmd.args(&built.argv)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
+            .stdin(std::process::Stdio::null());
         if built.local_files {
             if let Some(root) = &self.security.task_root {
                 cmd.current_dir(root);
             }
         }
-        let child = match cmd.spawn() {
-            Ok(c) => c,
+        let timeout = params.get("timeout_seconds").and_then(|v| v.as_u64()).unwrap_or(120).min(600);
+        let out = match crate::process::run(&mut cmd, self.bin, timeout).await {
+            Ok(out) => out?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(json!({
                     "error": "binary_not_found",
@@ -351,10 +349,6 @@ impl Tool for WebReconTool {
             }
             Err(e) => return Err(anyhow!("no se pudo lanzar {}: {}", self.bin, e)),
         };
-        let timeout = params.get("timeout_seconds").and_then(|v| v.as_u64()).unwrap_or(120).min(600);
-        let out = tokio::time::timeout(std::time::Duration::from_secs(timeout), child.wait_with_output())
-            .await
-            .map_err(|_| anyhow!("{} excedió {}s", self.bin, timeout))??;
 
         let stdout = cap(&String::from_utf8_lossy(&out.stdout), MAX_STDOUT);
         let stderr = String::from_utf8_lossy(&out.stderr).to_string();

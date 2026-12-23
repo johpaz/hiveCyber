@@ -142,19 +142,9 @@ fn load_or_create_master_key(home: &str) -> Result<[u8; 32]> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).ok();
     }
-    std::fs::write(&path, key).with_context(|| format!("write {}", path.display()))?;
-    set_owner_only(&path);
+    crate::artifacts::write_private(&path, &key).with_context(|| format!("write {}", path.display()))?;
     Ok(key)
 }
-
-#[cfg(unix)]
-fn set_owner_only(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-}
-
-#[cfg(not(unix))]
-fn set_owner_only(_path: &Path) {}
 
 /// Accept a 32-byte key as base64 (44 chars) or hex (64 chars).
 fn parse_key_material(s: &str) -> Result<[u8; 32]> {

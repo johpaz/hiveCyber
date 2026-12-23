@@ -111,7 +111,7 @@ impl SecurityContext {
     /// Scope check for web tools (no `unsafe_mode` requirement: they only issue
     /// the HTTP method the policy allows). With an active EngagementPolicy the
     /// host must match a target rule, not be excluded, be inside the operating
-    /// window, and the method must be allowed by the rule. `rate` also applies
+    /// window, and the path and method must be allowed by the rule. `rate` also applies
     /// the per-target rate limit. Without a policy: the allowlist (if any).
     pub fn check_web_scope(&self, url: &str, method: &str, rate: bool) -> Result<(), String> {
         if let Some(ref policy) = self.engagement_policy {
@@ -124,6 +124,12 @@ impl SecurityContext {
             };
             if !rule.methods.is_empty() && !rule.methods.iter().any(|m| m.eq_ignore_ascii_case(method) || (method.eq_ignore_ascii_case("HEAD") && m.eq_ignore_ascii_case("GET"))) {
                 return Err(format!("method {} not allowed for '{}' by engagement policy", method, url));
+            }
+            // Un host suelto (`target`/`host` de una tool MCP) no trae ruta que comprobar.
+            if let Ok(parsed) = reqwest::Url::parse(url) {
+                if parsed.has_host() && !crate::engagement::EngagementPolicy::path_allowed(rule, parsed.path()) {
+                    return Err(format!("path '{}' not allowed for '{}' by engagement policy", parsed.path(), url));
+                }
             }
             if !policy.is_within_window(chrono::Utc::now()) {
                 return Err(format!("fuera de la ventana horaria autorizada del programa '{}'", policy.program));

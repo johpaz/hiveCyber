@@ -1,8 +1,12 @@
-//! Colmena: escena 3D proyectada por software sobre un canvas de GPUI.
+//! Colmena: actividad de los agentes sobre la escena 3D de `hive3d`.
 
 use super::prelude::*;
+use crate::hive3d::bees::{self, Bee, Camera, Courier};
+use crate::hive3d::Renderer;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::collections::{HashMap, HashSet};
-use std::f32::consts::{PI, TAU};
 use std::time::{Duration, Instant};
 
 const COLORS: [(&str, u32); 9] = [
@@ -13,17 +17,13 @@ fn color(id: &str) -> u32 {
     COLORS.iter().find(|x| x.0 == id).map(|x| x.1).unwrap_or(0x9aa5b1)
 }
 
-type V3 = (f32, f32, f32);
+struct Node { id: String, name: String, working: bool, bee: Bee }
+struct Floater { node: usize, text: String, life: f32, ok: bool }
 
-#[derive(Clone)]
-struct Node { id: String, name: String, pos: V3, coord: bool, working: bool, energy: f32, flash: f32 }
-#[derive(Clone)]
-struct Packet { from: V3, to: V3, t: f32, color: u32 }
-#[derive(Clone)]
-struct Floater { at: V3, text: String, life: f32, ok: bool }
+struct Scene { nodes: Vec<Node>, couriers: Vec<Courier>, floaters: Vec<Floater>, cam: Camera, time: f32 }
 
-#[derive(Clone)]
-struct Scene { nodes: Vec<Node>, packets: Vec<Packet>, floaters: Vec<Floater>, yaw: f32, pitch: f32, zoom: f32, time: f32 }
+/// Ancho máximo del fotograma: por encima no se aprecia y cuesta copiarlo.
+const MAX_W: f32 = 1920.;
 
 pub struct HivePage {
     scene: Scene,
@@ -31,6 +31,10 @@ pub struct HivePage {
     tasks: HashMap<String, String>,
     traces: HashSet<String>,
     primed: bool,
+    image: Option<Arc<RenderImage>>,
+    /// Tamaño del escenario en píxeles físicos, medido al pintar.
+    stage: Rc<Cell<(f32, f32)>>,
+    gpu_error: Option<String>,
     drag: Option<Point<Pixels>>,
     spin: bool,
     last: Instant,
@@ -55,35 +59,62 @@ impl HivePage {
             if ok.is_err() { return }
             cx.background_executor().timer(Duration::from_millis(1200)).await;
         });
-        // 30 fps bastan y solo corren con esta página abierta.
-        let anim = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(33)).await;
-            if this.update(cx, |t, cx| { t.step(); cx.notify() }).is_err() { return }
+        // Solo corre con esta página abierta; en segundo plano baja el ritmo.
+        let anim = cx.spawn_in(window, async move |this, cx| {
+            let gpu = Renderer::new();
+            loop {
+                let t0 = Instant::now();
+                let r = this.update_in(cx, |t, window, _| {
+                    t.step();
+                    let (w, h) = t.stage.get();
+                    let k = (MAX_W / w.max(1.)).min(1.);
+                    let bees: Vec<Bee> = t.scene.nodes.iter().map(|n| n.bee.clone()).collect();
+                    let frame = (w > 16. && h > 16. && !bees.is_empty() && t.gpu_error.is_none())
+                        .then(|| bees::build(&bees, &t.scene.couriers, t.scene.cam, ((w * k) as u32, (h * k) as u32), t.scene.time));
+                    (frame, window.is_window_active())
+                });
+                let Ok((frame, active)) = r else { return };
+                if let Some(f) = frame {
+                    let r = gpu.render(f).await.unwrap_or_else(|_| Err("el hilo de render se detuvo".into()));
+                    let ok = this.update_in(cx, |t, window, cx| {
+                        match r {
+                            Ok(px) => {
+                                let new = Arc::new(RenderImage::new(vec![image::Frame::new(px)]));
+                                if let Some(old) = t.image.replace(new) { cx.drop_image(old, Some(window)) }
+                            }
+                            Err(e) => t.gpu_error = Some(e),
+                        }
+                        cx.notify();
+                    });
+                    if ok.is_err() { return }
+                }
+                let period = Duration::from_millis(if active { 33 } else { 120 });
+                cx.background_executor().timer(period.saturating_sub(t0.elapsed()).max(Duration::from_millis(4))).await;
+            }
         });
+        // La última imagen se libera al cerrar la página.
+        cx.on_release(|t, cx| if let Some(i) = t.image.take() { cx.drop_image(i, None) }).detach();
         Self {
-            scene: Scene { nodes: vec![], packets: vec![], floaters: vec![], yaw: 0.4, pitch: 0.55, zoom: 1., time: 0. },
-            feed: vec![], tasks: HashMap::new(), traces: HashSet::new(), primed: false, drag: None, spin: true, last: Instant::now(), sim: None, error: None,
+            scene: Scene { nodes: vec![], couriers: vec![], floaters: vec![], cam: Camera { yaw: 0.4, pitch: 0.62, zoom: 1. }, time: 0. },
+            feed: vec![], tasks: HashMap::new(), traces: HashSet::new(), primed: false, image: None, stage: Rc::new(Cell::new((0., 0.))), gpu_error: None,
+            drag: None, spin: true, last: Instant::now(), sim: None, error: None,
             _loops: [poll, anim],
         }
     }
 
     fn build(&mut self, v: &Value) {
         let agents = arr(&v["agents"]);
-        let n = agents.iter().filter(|a| a["role"] != "coordinator").count().max(1);
-        let mut i = 0;
+        let mut cells = bees::worker_cells(agents.iter().filter(|a| a["role"] != "coordinator").count()).into_iter();
         self.scene.nodes = agents.iter().map(|a| {
-            let coord = a["role"] == "coordinator";
-            let pos = if coord { (0., 0., 0.) } else {
-                let ang = i as f32 / n as f32 * TAU;
-                i += 1;
-                (ang.cos() * 7.5, (i as f32 * 1.7).sin() * 0.9, ang.sin() * 7.5)
-            };
-            Node { id: raw(a, "id"), name: s(a, "name"), pos, coord, working: false, energy: 0.15, flash: 0. }
+            let queen = a["role"] == "coordinator";
+            let id = raw(a, "id");
+            let cell = if queen { Default::default() } else { cells.next().unwrap_or_default() };
+            Node { bee: Bee { color: color(&id), cell, queen, energy: 0., flash: 0. }, name: s(a, "name"), id, working: false }
         }).collect();
     }
 
-    fn pos(&self, id: &str) -> Option<V3> {
-        self.scene.nodes.iter().find(|n| n.id == id).map(|n| n.pos)
+    fn node(&self, id: &str) -> Option<usize> {
+        self.scene.nodes.iter().position(|n| n.id == id)
     }
 
     fn log(&mut self, t: String, col: u32) {
@@ -95,19 +126,19 @@ impl HivePage {
     fn ingest(&mut self, v: &Value) {
         let jobs = v["running_jobs"].as_u64().unwrap_or(0) > 0;
         let working: HashSet<String> = arr(&v["agents"]).iter().filter(|a| a["working"] == true).map(|a| raw(a, "id")).collect();
-        for n in &mut self.scene.nodes { n.working = working.contains(&n.id) || (n.coord && jobs) }
-        let coord = self.scene.nodes.iter().find(|n| n.coord).map(|n| n.pos).unwrap_or_default();
+        for n in &mut self.scene.nodes { n.working = working.contains(&n.id) || (n.bee.queen && jobs) }
+        let hub = self.scene.nodes.iter().find(|n| n.bee.queen).map(|n| n.bee.cell).unwrap_or_default();
         for t in arr(&v["tasks"]) {
             let (id, st, w) = (raw(&t, "id"), raw(&t, "status"), raw(&t, "worker_id"));
             let prev = self.tasks.insert(id, st.clone());
             if !self.primed || prev.as_ref() == Some(&st) { continue }
-            let at = self.pos(&w);
+            let at = self.node(&w).map(|i| self.scene.nodes[i].bee.cell);
             if prev.is_none() {
-                if let Some(p) = at { self.scene.packets.push(Packet { from: coord, to: p, t: 0., color: color(&w) }) }
+                if let Some(p) = at { self.scene.couriers.push(Courier { from: hub, to: p, t: 0., color: color(&w) }) }
                 self.log(format!("→ {w}: {}", cut(&s(&t, "description"), 80)), FG);
             }
             if st == "completed" || st == "failed" {
-                if let Some(p) = at { self.scene.packets.push(Packet { from: p, to: coord, t: 0., color: color(&w) }) }
+                if let Some(p) = at { self.scene.couriers.push(Courier { from: p, to: hub, t: 0., color: color(&w) }) }
                 let ok = st == "completed";
                 self.log(format!("{} {w} {}", if ok { "✓" } else { "✗" }, if ok { "completó" } else { "falló" }), if ok { OK } else { BAD });
             }
@@ -115,10 +146,9 @@ impl HivePage {
         for t in arr(&v["traces"]).iter().rev() {
             if !self.traces.insert(raw(t, "id")) || !self.primed { continue }
             let (a, tool, ok) = (raw(t, "agent_id"), raw(t, "tool_name"), t["success"] != false);
-            if let Some(n) = self.scene.nodes.iter_mut().find(|n| n.id == a) {
-                n.flash = 1.;
-                let at = n.pos;
-                self.scene.floaters.push(Floater { at, text: tool.clone(), life: 2.2, ok });
+            if let Some(node) = self.node(&a) {
+                self.scene.nodes[node].bee.flash = 1.;
+                self.scene.floaters.push(Floater { node, text: tool.clone(), life: 2.2, ok });
             }
             self.log(format!("{a} · {tool} ({} ms)", t["duration_ms"].as_u64().unwrap_or(0)), if ok { MUTED } else { BAD });
         }
@@ -130,13 +160,13 @@ impl HivePage {
         self.last = Instant::now();
         let sc = &mut self.scene;
         sc.time += dt;
-        if self.spin { sc.yaw += dt * 0.12 }
+        if self.spin { sc.cam.yaw += dt * 0.08 }
         for n in &mut sc.nodes {
-            n.energy += ((if n.working { 1. } else { 0.15 }) - n.energy) * (dt * 4.).min(1.);
-            n.flash = (n.flash - dt * 2.2).max(0.);
+            n.bee.energy += (f32::from(n.working) - n.bee.energy) * (dt * 2.5).min(1.);
+            n.bee.flash = (n.bee.flash - dt * 1.4).max(0.);
         }
-        sc.packets.iter_mut().for_each(|p| p.t += dt * 0.9);
-        sc.packets.retain(|p| p.t < 1.);
+        sc.couriers.iter_mut().for_each(|p| p.t += dt * 0.55);
+        sc.couriers.retain(|p| p.t < 1.);
         sc.floaters.iter_mut().for_each(|f| f.life -= dt);
         sc.floaters.retain(|f| f.life > 0.);
     }
@@ -154,7 +184,7 @@ impl HivePage {
             for seq in 0u64.. {
                 for phase in 0..5u64 {
                     let r = this.update(cx, |t, _| {
-                        let ws: Vec<String> = t.scene.nodes.iter().filter(|n| !n.coord).map(|n| n.id.clone()).collect();
+                        let ws: Vec<String> = t.scene.nodes.iter().filter(|n| !n.bee.queen).map(|n| n.id.clone()).collect();
                         if ws.is_empty() { return }
                         let w = &ws[(seq as usize * 5 + 2) % ws.len()];
                         let done = phase == 4;
@@ -174,121 +204,79 @@ impl HivePage {
     }
 }
 
-/// Proyección en perspectiva: (posición en pantalla, escala, profundidad).
-fn project(p: V3, sc: &Scene, b: Bounds<Pixels>) -> (Point<Pixels>, f32, f32) {
-    let (sy, cy) = sc.yaw.sin_cos();
-    let (sp, cp) = sc.pitch.sin_cos();
-    let (x, z) = (p.0 * cy - p.2 * sy, p.0 * sy + p.2 * cy);
-    let (y, z) = (p.1 * cp - z * sp, p.1 * sp + z * cp);
-    let depth = 22. - z;
-    let f = f32::from(b.size.width).min(f32::from(b.size.height) * 1.45) * 0.95 * sc.zoom / depth;
-    let o = b.center();
-    (point(o.x + px(x * f), o.y - px(y * f)), f, z)
+fn text(window: &mut Window, cx: &mut App, at: Point<Pixels>, l: &Label) {
+    let t: SharedString = l.text.replace('\n', " ").into();
+    let run = TextRun { len: t.len(), font: Font { weight: FontWeight::SEMIBOLD, ..window.text_style().font() }, color: l.color, background_color: None, underline: None, strikethrough: None };
+    let line = window.text_system().shape_line(t, px(l.size), &[run], None);
+    let (w, h) = (line.width(), px(l.size * 1.4));
+    let o = point(at.x - w / 2., at.y - h);
+    if l.plate {
+        let plate = Bounds::new(point(o.x - px(8.), o.y - px(2.)), size(w + px(16.), h + px(4.)));
+        window.paint_quad(fill(plate, ca(0x05080f, 0.62)).corner_radii(px(6.)));
+    }
+    let _ = line.paint(o, h, TextAlign::Left, None, window, cx);
 }
 
-fn disc(window: &mut Window, at: Point<Pixels>, r: f32, col: Hsla) {
-    window.paint_quad(fill(Bounds::centered_at(at, size(px(r * 2.), px(r * 2.))), col).corner_radii(px(r)));
+/// Etiqueta ya situada en coordenadas de recorte (-1..1).
+struct Label { x: f32, y: f32, text: String, size: f32, color: Hsla, plate: bool }
+
+fn labels(sc: &Scene, aspect: f32) -> Vec<Label> {
+    let (vp, _) = sc.cam.view(aspect);
+    let at = |p| { let q = vp.project_point3(p); (q.z < 1.).then_some((q.x, q.y)) };
+    let mut out: Vec<Label> = sc.nodes.iter().filter_map(|n| {
+        let (x, y) = at(bees::label_pos(&n.bee, sc.time))?;
+        Some(Label { x, y, text: n.name.clone(), size: if n.bee.queen { 14. } else { 12. }, color: c(color(&n.id)).opacity(0.75 + 0.25 * n.bee.energy), plate: true })
+    }).collect();
+    out.extend(sc.floaters.iter().filter_map(|f| {
+        let mut p = bees::label_pos(&sc.nodes.get(f.node)?.bee, sc.time);
+        p.y += 0.45 + (2.2 - f.life) * 0.5;
+        let (x, y) = at(p)?;
+        Some(Label { x, y, text: f.text.clone(), size: 12., color: ca(if f.ok { FG } else { BAD }, (f.life / 1.2).min(1.)), plate: false })
+    }));
+    out
 }
 
-fn text(window: &mut Window, cx: &mut App, at: Point<Pixels>, t: &str, sz: f32, col: Hsla) {
-    let t: SharedString = t.replace('\n', " ").into();
-    let run = TextRun { len: t.len(), font: Font { weight: FontWeight::SEMIBOLD, ..window.text_style().font() }, color: col, background_color: None, underline: None, strikethrough: None };
-    let line = window.text_system().shape_line(t, px(sz), &[run], None);
-    let _ = line.paint(point(at.x - line.width() / 2., at.y), px(sz * 1.4), TextAlign::Left, None, window, cx);
-}
-
-fn paint(sc: &Scene, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+fn paint(image: Option<Arc<RenderImage>>, labels: &[Label], b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     window.with_content_mask(Some(ContentMask { bounds: b, ..Default::default() }), |window| {
-        // Suelo de anillos.
-        for r in [3.5f32, 7.5, 11.5] {
-            let mut p = PathBuilder::stroke(px(1.));
-            for i in 0..=72 {
-                let a = i as f32 / 72. * TAU;
-                let (at, ..) = project((a.cos() * r, -2.2, a.sin() * r), sc, b);
-                if i == 0 { p.move_to(at) } else { p.line_to(at) }
-            }
-            if let Ok(p) = p.build() { window.paint_path(p, ca(ACC, 0.10)) }
-        }
-        let coord = sc.nodes.iter().find(|n| n.coord).map(|n| n.pos).unwrap_or_default();
-        for n in sc.nodes.iter().filter(|n| !n.coord) {
-            let mut p = PathBuilder::stroke(px(1. + n.energy));
-            p.move_to(project(coord, sc, b).0);
-            p.line_to(project(n.pos, sc, b).0);
-            if let Ok(p) = p.build() { window.paint_path(p, ca(color(&n.id), 0.15 + n.energy * 0.4)) }
-        }
-        let mut order: Vec<&Node> = sc.nodes.iter().collect();
-        order.sort_by(|a, b2| project(a.pos, sc, b).2.total_cmp(&project(b2.pos, sc, b).2)); // de atrás adelante
-        for n in order {
-            let bob = (sc.time * 1.2 + n.pos.0).sin() * 0.12;
-            let top = (n.pos.0, n.pos.1 + bob, n.pos.2);
-            let (at, f, z) = project(top, sc, b);
-            let fade = (0.72 + z * 0.03).clamp(0.45, 1.);
-            let k = color(&n.id);
-            let r = (if n.coord { 1.55 } else { 1.0 }) * (1. + n.flash * 0.15);
-            for g in [2.1f32, 1.7, 1.35] { disc(window, at, f * r * g, ca(k, (0.02 + n.energy * 0.05 + n.flash * 0.08) * fade)) }
-            let rot = sc.time * (0.25 + n.energy);
-            let hex = |dy: f32, s: f32| -> Vec<Point<Pixels>> {
-                (0..6).map(|i| {
-                    let a = rot + i as f32 * PI / 3.;
-                    project((top.0 + a.cos() * r * s, top.1 + dy, top.2 + a.sin() * r * s), sc, b).0
-                }).collect()
-            };
-            let h = if n.coord { 0.55 } else { 0.3 };
-            let (lo, hi) = (hex(-h, 1.), hex(h, 1.));
-            let poly = |w: &mut Window, pts: &[Point<Pixels>], col: Hsla| {
-                let mut p = PathBuilder::fill();
-                p.add_polygon(pts, true);
-                if let Ok(p) = p.build() { w.paint_path(p, col) }
-            };
-            let shade = |l: f32| { let mut x = c(k); x.l *= l; x.opacity(fade) };
-            poly(window, &lo, shade(0.22));
-            // Caras laterales visibles (las que miran a la cámara tienen giro horario en pantalla).
-            for i in 0..6 {
-                let j = (i + 1) % 6;
-                let cross = f32::from(lo[j].x - lo[i].x) * f32::from(hi[i].y - lo[i].y) - f32::from(lo[j].y - lo[i].y) * f32::from(hi[i].x - lo[i].x);
-                if cross > 0. { poly(window, &[lo[i], lo[j], hi[j], hi[i]], shade(0.32 + 0.05 * (i % 3) as f32)) }
-            }
-            poly(window, &hi, shade(0.5 + n.energy * 0.45));
-            poly(window, &hex(h, 0.55), shade((0.8 + n.energy * 0.3 + n.flash * 0.3).min(1.25)));
-            text(window, cx, point(at.x, at.y - px(f * (r + 0.55) + 14.)), &n.name, if n.coord { 15. } else { 12. }, c(k).opacity(fade));
-        }
-        for p in &sc.packets {
-            let l = |a: f32, b: f32| a + (b - a) * p.t;
-            let at = (l(p.from.0, p.to.0), l(p.from.1, p.to.1) + (PI * p.t).sin() * 1.3, l(p.from.2, p.to.2));
-            let (at, f, _) = project(at, sc, b);
-            disc(window, at, f * 0.42, ca(p.color, 0.25));
-            disc(window, at, f * 0.2, c(p.color));
-        }
-        for x in &sc.floaters {
-            let (at, ..) = project((x.at.0, x.at.1 + 1.2 + (2.2 - x.life) * 0.9, x.at.2), sc, b);
-            text(window, cx, at, &x.text, 12., ca(if x.ok { FG } else { BAD }, (x.life / 1.5).min(1.)));
+        let Some(img) = image else { return };
+        let _ = window.paint_image(b, b, Corners::all(px(8.)), img, 0, false);
+        for l in labels {
+            let at = point(b.origin.x + b.size.width * (l.x * 0.5 + 0.5), b.origin.y + b.size.height * (0.5 - l.y * 0.5));
+            text(window, cx, at, l);
         }
     });
 }
 
 impl Render for HivePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sc = self.scene.clone();
+        let (w, h) = self.stage.get();
+        let names = labels(&self.scene, if h > 0. { w / h } else { 1.5 });
+        let (img, stage_px) = (self.image.clone(), self.stage.clone());
         let sim = self.sim.is_some();
         let stage = div()
             .id("stage").relative().flex_1().min_w_0().h_full().rounded_lg().overflow_hidden().border_1().border_color(c(LINE))
             .bg(linear_gradient(180., linear_color_stop(rgb(0x0e1a30), 0.), linear_color_stop(rgb(0x060a12), 1.)))
             .cursor_grab()
-            .child(canvas(|_, _, _| (), move |b, _, window, cx| paint(&sc, b, window, cx)).size_full())
+            .child(canvas(
+                move |b, window, _| stage_px.set((f32::from(b.size.width) * window.scale_factor(), f32::from(b.size.height) * window.scale_factor())),
+                move |b, _, window, cx| paint(img, &names, b, window, cx),
+            ).size_full())
+            .when(self.image.is_none(), |d| d.child(div().absolute().inset_0().flex().items_center().justify_center().child(muted(
+                self.gpu_error.clone().map(|e| format!("Vista 3D no disponible: {e}. La actividad sigue en el panel de la derecha.")).unwrap_or_else(|| "Preparando la colmena…".into())))))
             .when(sim, |d| d.child(div().absolute().top_3().left_3().child(pill("SIMULACIÓN", WARN))))
             .on_mouse_down(MouseButton::Left, cx.listener(|t, e: &MouseDownEvent, _, _| { t.drag = Some(e.position); t.spin = false; }))
             .on_mouse_up(MouseButton::Left, cx.listener(|t, _, _, _| t.drag = None))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|t, _, _, _| t.drag = None))
             .on_mouse_move(cx.listener(|t, e: &MouseMoveEvent, _, _| {
                 if let Some(p) = t.drag {
-                    t.scene.yaw += f32::from(e.position.x - p.x) * 0.008;
-                    t.scene.pitch = (t.scene.pitch + f32::from(e.position.y - p.y) * 0.006).clamp(0.05, 1.4);
+                    t.scene.cam.yaw -= f32::from(e.position.x - p.x) * 0.008;
+                    t.scene.cam.pitch = (t.scene.cam.pitch + f32::from(e.position.y - p.y) * 0.006).clamp(0.12, 1.45);
                     t.drag = Some(e.position);
                 }
             }))
             .on_scroll(cx.listener(|t, e: &ScrollEvent, _, _| {
                 let dy = f32::from(e.delta.pixel_delta(px(20.)).y);
-                t.scene.zoom = (t.scene.zoom * (1. + dy * 0.002)).clamp(0.5, 2.5);
+                t.scene.cam.zoom = (t.scene.cam.zoom * (1. + dy * 0.002)).clamp(0.7, 3.);
             }));
         let side = v_flex().id("side").w(px(270.)).h_full().flex_none().overflow_y_scroll().p_4().gap_2().rounded_lg().bg(c(PANEL)).border_1().border_color(c(LINE))
             .child(heading("Agentes").pt_0())
@@ -302,7 +290,7 @@ impl Render for HivePage {
             .children(self.feed.iter().map(|(t, k)| div().text_xs().text_color(c(*k)).child(t.clone())));
         v_flex().size_full().p_6().gap_4()
             .child(h_flex().gap_3()
-                .child(v_flex().flex_1().child(div().text_2xl().font_weight(FontWeight::BOLD).child("Colmena")).child(muted("Arrastra para rotar, rueda para acercar. Los nodos brillan cuando un agente trabaja.")))
+                .child(v_flex().flex_1().child(div().text_2xl().font_weight(FontWeight::BOLD).child("Colmena")).child(muted("Arrastra para rotar, rueda para acercar. Las abejas vuelan mientras su agente trabaja y descansan en su celda cuando no.")))
                 .child(Button::new("spin").label(if self.spin { "Parar giro" } else { "Girar" }).ghost().on_click(cx.listener(|t, _, _, _| t.spin = !t.spin)))
                 .child(Button::new("sim").label(if sim { "Detener simulación" } else { "Simular actividad" }).on_click(cx.listener(|t, _, _, cx| t.toggle_sim(cx)))))
             .child(h_flex().flex_1().min_h_0().w_full().gap_4().items_stretch().child(stage).child(side))

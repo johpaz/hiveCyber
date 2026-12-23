@@ -145,7 +145,7 @@ impl Render for AgentsPage {
         }).collect();
         let body = v_flex().gap_4()
             .when_some(self.error.clone(), |d, e| d.child(div().text_color(c(BAD)).child(e)))
-            .child(table(&[("Agente", 2.5), ("Estado", -120.), ("Proveedor", 1.6), ("Modelo", 2.4), ("", -210.)], rows, "Cargando…"));
+            .child(table(&[("Agente", 2.2), ("Estado", -110.), ("Proveedor", 2.), ("Modelo", 2.), ("", -210.)], rows, "Cargando…"));
         page("agents", "Agentes", "Proveedor y modelo por agente. «Por defecto» usa el proveedor global.", div(), body)
     }
 }

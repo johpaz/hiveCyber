@@ -189,6 +189,7 @@ impl ChatPage {
         match v["type"].as_str().unwrap_or("") {
             "Agent" => {
                 let t = raw(&v, "text");
+                if t.is_empty() { return } // turnos que solo llaman herramientas
                 match (self.streaming, self.items.last_mut()) {
                     (true, Some(Item::Agent(s))) => s.push_str(&t),
                     _ => {
@@ -305,9 +306,9 @@ impl Render for ChatPage {
         let items: Vec<_> = self.items.iter().enumerate().map(|(ix, i)| self.item(ix, i, cx)).collect();
         v_flex().size_full().p_6().gap_3()
             .child(h_flex().gap_3()
-                .child(div().text_2xl().font_weight(FontWeight::BOLD).child("Chat"))
-                .child(Select::new(&self.agents).w(px(300.)))
-                .child(div().flex_1().min_w_0().child(muted(self.conn.clone()).text_color(c(if self.open { OK } else { MUTED }))))
+                .child(div().flex_none().text_2xl().font_weight(FontWeight::BOLD).child("Chat"))
+                .child(div().w(px(300.)).flex_none().child(Select::new(&self.agents)))
+                .child(div().flex_1().min_w_0().child(muted(self.conn.clone()).truncate().text_color(c(if self.open { OK } else { MUTED }))))
                 .when(!self.open && self.allowed, |d| d.child(Button::new("reconnect").label("Reconectar").small().on_click(cx.listener(|t, _, w, cx| {
                     let again = t.items.iter().any(|i| matches!(i, Item::User(_)));
                     t.connect(again, w, cx)
