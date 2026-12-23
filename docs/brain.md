@@ -127,7 +127,7 @@ Ambos bloques son opcionales (`#[serde(default)]`); los defaults son los conserv
 ## Esqueleto de implementación (Rust)
 
 No hay crate ni índice tantivy propios: el módulo vive en `hivecyber-core` y delega en hiveBD
-(`hivedb-core` ≥ 0.5.1), que ya aporta colecciones con versionado, BM25 + ANN + RRF y filtros escalares.
+(`hivedb-core` 0.7.3, de crates.io), que ya aporta colecciones con versionado, BM25 + ANN + RRF y filtros escalares.
 
 ```rust
 // crates/hivecyber-core/src/knowledge/mod.rs

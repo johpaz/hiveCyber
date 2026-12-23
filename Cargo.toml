@@ -38,7 +38,7 @@ async-trait = "0.1"
 tokio-tungstenite = "0.24"
 futures = "0.3"
 libc = "0.2"
-hivedb-core = { git = "https://github.com/johpaz/hiveBD", rev = "3bc1050" }
+hivedb-core = "0.7.3"
 
 [profile.release]
 opt-level = 3

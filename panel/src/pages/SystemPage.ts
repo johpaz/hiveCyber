@@ -33,7 +33,7 @@ export class SystemPage extends View<SystemData> {
           <input class="mcp-target" placeholder="URL (o comando si es stdio)" size="40">
           <button class="primary" type="submit">Registrar (nace desactivado)</button>
         </form>
-        <p class="sys-msg muted">Los cambios de skills y MCP se aplican al reiniciar el gateway. Un MCP stdio exige arrancarlo con --allow-cli-exec.</p>
+        <p class="sys-msg muted">Las skills y los MCP se aplican desde el siguiente turno de los agentes. Activar un MCP stdio exige arrancar el gateway con --allow-cli-exec.</p>
       </section>
     `;
   }

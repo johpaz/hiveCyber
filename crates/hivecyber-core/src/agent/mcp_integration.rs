@@ -53,6 +53,28 @@ pub async fn load_and_connect(db: &HiveDb) -> SharedMcp {
     Arc::new(Mutex::new(manager))
 }
 
+/// Aplica en caliente un cambio de configuración de UN servidor MCP sobre el manager
+/// compartido: lo desconecta y, si `doc` existe y está activo, lo vuelve a registrar y
+/// conectar. Las tools se registran en cada turno, así que el cambio vale desde el
+/// siguiente. Devuelve el estado resultante (`connected`, `disconnected` o el error).
+pub async fn apply_server(mcp: &SharedMcp, name: &str, doc: Option<Value>) -> String {
+    let mut mgr = mcp.lock().await;
+    let _ = mgr.disconnect_server(name).await;
+    let Some(doc) = doc else { return "disconnected".into() };
+    let cfg = match serde_json::from_value::<McpServerConfig>(doc) {
+        Ok(c) => c,
+        Err(e) => return format!("config inválida: {e}"),
+    };
+    if !cfg.enabled {
+        return "disconnected".into();
+    }
+    mgr.register(name, cfg);
+    match mgr.connect_server(name).await {
+        Ok(()) => "connected".into(),
+        Err(e) => format!("error al conectar: {e}"),
+    }
+}
+
 /// Register a proxy tool in `registry` for every tool the connected MCP servers
 /// exposed. Native tools win on name collision (an MCP tool named like a
 /// built-in is skipped) so the harness's own security-gated tools are never

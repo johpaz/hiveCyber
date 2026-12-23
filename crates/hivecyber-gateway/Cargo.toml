@@ -28,3 +28,7 @@ reqwest = { workspace = true }
 hivecyber-core = { path = "../hivecyber-core" }
 hivecyber-tools = { path = "../hivecyber-tools" }
 hivecyber-providers = { path = "../hivecyber-providers" }
+
+[dev-dependencies]
+tokio-tungstenite = { workspace = true }
+tempfile = "3"

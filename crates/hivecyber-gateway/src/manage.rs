@@ -7,7 +7,8 @@
 //!  * Un MCP nuevo nace DESACTIVADO; activarlo es un paso aparte. Un MCP `stdio` ejecuta
 //!    un comando del host, así que solo se admite si el gateway arrancó con `--allow-cli-exec`.
 //!  * Solo se pueden quitar skills «managed»; las incluidas (bundled) no se tocan.
-//!  * Skills y MCP se aplican al reiniciar el gateway (el runtime ya conectó los suyos).
+//!  * Los cambios de MCP se aplican en caliente al manager compartido (valen desde el
+//!    siguiente turno); las skills ya se sincronizan al añadirlas o quitarlas.
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -78,6 +79,9 @@ pub async fn review_finding(State(s): State<Shared>, Path(id): Path<String>, Jso
         .ok_or_else(|| err(StatusCode::UNPROCESSABLE_ENTITY, format!("status inválido '{}'", b.status)))?;
     if b.note.as_deref().map_or(0, |n| n.len()) > 4096 {
         return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "nota demasiado larga"));
+    }
+    if s.db.get(COL_FINDINGS, &id).await.is_none() {
+        return Err(err(StatusCode::NOT_FOUND, format!("finding '{id}' no existe")));
     }
     let f = human_review(&s.db, &id, to, b.note)
         .await
@@ -169,6 +173,16 @@ pub async fn delete_skill(State(s): State<Shared>, Path(name): Path<String>) -> 
 
 // ---- MCP ----------------------------------------------------------------------------
 
+/// Aplica el cambio al manager en vivo (si el gateway tiene MCP) y devuelve el estado.
+async fn hot_apply(s: &Shared, name: &str) -> Value {
+    let Some(mcp) = s.runtime().await.mcp.clone() else {
+        return json!({ "applied": false, "restart_required": true });
+    };
+    let doc = s.db.get(COL_MCP_SERVERS, name).await;
+    let status = hivecyber_core::agent::mcp_integration::apply_server(&mcp, name, doc).await;
+    json!({ "applied": true, "restart_required": false, "status": status })
+}
+
 #[derive(Deserialize)]
 pub struct McpAddBody {
     pub name: String,
@@ -217,7 +231,8 @@ pub async fn add_mcp(State(s): State<Shared>, Json(b): Json<McpAddBody>) -> ApiR
     if let Some(u) = b.url { doc["url"] = json!(u); }
     s.db.insert(COL_MCP_SERVERS, &b.name, doc).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let _ = audit::append_audit(&s.db, "mcp_add", &b.name, "gateway", "", &s.flags.operator_id).await;
-    Ok(Json(json!({ "ok": true, "enabled": false, "restart_required": true })))
+    // Nace desactivado: no se conecta nada hasta que el operador lo active.
+    Ok(Json(json!({ "ok": true, "enabled": false, "restart_required": false })))
 }
 
 async fn set_mcp_enabled(s: &Shared, name: &str, enabled: bool) -> ApiResult {
@@ -231,7 +246,8 @@ async fn set_mcp_enabled(s: &Shared, name: &str, enabled: bool) -> ApiResult {
     s.db.insert(COL_MCP_SERVERS, name, doc).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let action = if enabled { "mcp_enable" } else { "mcp_disable" };
     let _ = audit::append_audit(&s.db, action, name, "gateway", "", &s.flags.operator_id).await;
-    Ok(Json(json!({ "ok": true, "enabled": enabled, "restart_required": true })))
+    let applied = hot_apply(s, name).await;
+    Ok(Json(json!({ "ok": true, "enabled": enabled, "apply": applied })))
 }
 
 pub async fn enable_mcp(State(s): State<Shared>, Path(name): Path<String>) -> ApiResult {
@@ -247,7 +263,8 @@ pub async fn delete_mcp(State(s): State<Shared>, Path(name): Path<String>) -> Ap
     }
     s.db.delete(COL_MCP_SERVERS, &name).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let _ = audit::append_audit(&s.db, "mcp_remove", &name, "gateway", "", &s.flags.operator_id).await;
-    Ok(Json(json!({ "ok": true, "restart_required": true })))
+    let applied = hot_apply(&s, &name).await; // sin documento ⇒ solo desconecta
+    Ok(Json(json!({ "ok": true, "apply": applied })))
 }
 
 #[cfg(test)]
