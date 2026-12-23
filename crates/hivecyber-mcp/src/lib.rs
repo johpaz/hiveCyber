@@ -1,12 +1,28 @@
-use anyhow::{Context, Result};
+//! Cliente MCP. stdio, streamable HTTP y HTTP+SSE clásico van por el SDK de Hive
+//! (`hive-agent-core`); WebSocket, que el SDK no cubre, se mantiene aquí.
+
+use anyhow::{anyhow, bail, Context, Result};
+use hive_agent_core::mcp::McpClient;
+use hive_agent_core::Error as SdkError;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::process::Stdio;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 use tracing::info;
+
+/// De la más nueva a la más vieja. El SDK exige que el servidor acepte justo la versión pedida, así
+/// que se baja de versión solo si el servidor contesta con otra.
+const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+/// Tope de una llamada: el mismo que el resto de tools.
+const CALL_TIMEOUT_MS: u64 = 300_000;
+/// Tope de la conexión. Holgado: `npx` puede descargar el servidor al arrancar.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+/// Además del entorno mínimo del SDK (PATH, HOME, temporales): idioma y carpetas de usuario de
+/// Windows. Nada secreto; lo demás se declara en `env`.
+const INHERITED_ENV: [&str; 8] = [
+    "LANG", "LC_ALL", "TZ", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramFiles", "ProgramData",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServerConfig {
@@ -53,12 +69,6 @@ pub struct McpServerState {
     pub reconnect_attempts: u32,
 }
 
-struct StdioConnection {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: Arc<Mutex<BufReader<ChildStdout>>>,
-}
-
 /// Persistent WebSocket transport. JSON-RPC messages are text frames; the reply
 /// is the next text frame carrying a JSON-RPC object (notifications without an
 /// id are skipped when waiting for a response).
@@ -71,27 +81,86 @@ struct WsConnection {
     read: Mutex<futures::stream::SplitStream<WsStream>>,
 }
 
-/// Streamable-HTTP / SSE transport. Each JSON-RPC message is POSTed to the
-/// server URL; the response arrives either as `application/json` or as a
-/// `text/event-stream` `data:` frame. The `Mcp-Session-Id` returned on
-/// `initialize` is echoed on every subsequent request.
-struct HttpConnection {
-    client: reqwest::Client,
-    url: String,
-    headers: HashMap<String, String>,
-    session_id: Mutex<Option<String>>,
+enum Transport {
+    Sdk(Arc<McpClient>),
+    Ws(Arc<WsConnection>),
 }
 
-enum Transport {
-    Stdio(Arc<Mutex<StdioConnection>>),
-    Http(Arc<HttpConnection>),
-    Ws(Arc<WsConnection>),
+/// Valor de `env` declarado: `${NOMBRE}` toma la variable del proceso de hiveCyber, para no tener
+/// que guardar un secreto en la base de datos. Cualquier otro valor va tal cual.
+fn declared_env(value: &str) -> Result<String> {
+    match value.strip_prefix("${").and_then(|v| v.strip_suffix('}')) {
+        Some(name) => std::env::var(name)
+            .map_err(|_| anyhow!("la variable {name}, declarada en env, no está definida")),
+        None => Ok(value.to_string()),
+    }
+}
+
+fn stdio_config(config: &McpServerConfig) -> Result<Value> {
+    let command = config
+        .command
+        .as_deref()
+        .ok_or_else(|| anyhow!("stdio transport requires command"))?;
+    let mut env: HashMap<String, String> = INHERITED_ENV
+        .iter()
+        .filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?)))
+        .collect();
+    for (key, value) in &config.env {
+        env.insert(key.clone(), declared_env(value)?);
+    }
+    Ok(json!({
+        "transport": "stdio",
+        "command": command,
+        "args": config.args.clone().unwrap_or_default(),
+        "env": env,
+    }))
+}
+
+fn http_config(config: &McpServerConfig, transport: &str) -> Result<Value> {
+    let url = config
+        .url
+        .as_deref()
+        .ok_or_else(|| anyhow!("{transport} transport requires url"))?;
+    Ok(json!({"transport": transport, "url": url, "headers": config.headers}))
+}
+
+async fn connect_sdk(mut config: Value) -> Result<Arc<McpClient>> {
+    config["timeout_ms"] = json!(CALL_TIMEOUT_MS);
+    let mut last = None;
+    for version in PROTOCOL_VERSIONS {
+        config["protocol_version"] = json!(version);
+        let text = config.to_string();
+        let attempt = tokio::time::timeout(CONNECT_TIMEOUT, McpClient::connect_json(&text))
+            .await
+            .map_err(|_| anyhow!("el servidor MCP no respondió en {} s", CONNECT_TIMEOUT.as_secs()))?;
+        match attempt {
+            Ok(client) => return Ok(client),
+            Err(SdkError::Mcp(reason)) if reason.contains("negotiation is incompatible") => {
+                last = Some(SdkError::Mcp(reason));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(last.expect("al menos una versión").into())
+}
+
+/// `sse` es el nombre histórico en hiveCyber para streamable HTTP; muchos servidores con esa
+/// etiqueta hablan el HTTP+SSE clásico. Se prueba primero el actual y después el clásico.
+async fn connect_sse(config: &McpServerConfig) -> Result<Arc<McpClient>> {
+    let streamable = match connect_sdk(http_config(config, "http")?).await {
+        Ok(client) => return Ok(client),
+        Err(error) => error,
+    };
+    connect_sdk(http_config(config, "sse")?)
+        .await
+        .map_err(|classic| anyhow!("streamable HTTP: {streamable}; SSE clásico: {classic}"))
 }
 
 pub struct McpClientManager {
     servers: HashMap<String, McpServerState>,
     conns: HashMap<String, Transport>,
-    req_id: Arc<Mutex<u64>>,
+    /// Ids de las llamadas por WebSocket (el SDK lleva los suyos).
+    req_id: u64,
 }
 
 impl McpClientManager {
@@ -99,7 +168,7 @@ impl McpClientManager {
         McpClientManager {
             servers: HashMap::new(),
             conns: HashMap::new(),
-            req_id: Arc::new(Mutex::new(0)),
+            req_id: 0,
         }
     }
 
@@ -127,52 +196,21 @@ impl McpClientManager {
 
         match config.transport.as_str() {
             "stdio" => {
-                let command = config
-                    .command
-                    .clone()
-                    .ok_or_else(|| anyhow::anyhow!("stdio transport requires command"))?;
-                let args = config.args.clone().unwrap_or_default();
-
-                let mut env: HashMap<String, String> = std::env::vars().collect();
-                for (k, v) in &config.env {
-                    env.insert(k.clone(), v.clone());
-                }
-
-                info!("MCP server '{}' connecting via stdio: {} {:?}", name, command, args);
-
-                let mut cmd = Command::new(&command);
-                cmd.args(&args);
-                cmd.envs(&env);
-                cmd.stdin(Stdio::piped());
-                cmd.stdout(Stdio::piped());
-                cmd.stderr(Stdio::null());
-
-                let mut child = cmd.spawn().with_context(|| format!("spawn {}", command))?;
-                let stdin = child.stdin.take().context("no stdin")?;
-                let stdout = child.stdout.take().context("no stdout")?;
-                let reader = Arc::new(Mutex::new(BufReader::new(stdout)));
-
-                let conn = StdioConnection { child, stdin, stdout: reader };
-                self.conns
-                    .insert(name.to_string(), Transport::Stdio(Arc::new(Mutex::new(conn))));
+                let command = config.command.clone().unwrap_or_default();
+                info!("MCP server '{}' connecting via stdio: {}", name, command);
+                let client = connect_sdk(stdio_config(&config)?)
+                    .await
+                    .with_context(|| format!("mcp stdio '{command}'"))?;
+                return self.connected(name, client);
             }
-            "sse" | "http" | "streamable-http" => {
-                let url = config
-                    .url
-                    .clone()
-                    .ok_or_else(|| anyhow::anyhow!("sse transport requires url"))?;
-                info!("MCP server '{}' connecting via SSE/http: {}", name, url);
-                let client = reqwest::Client::builder()
-                    .timeout(std::time::Duration::from_secs(60))
-                    .build()?;
-                let conn = HttpConnection {
-                    client,
-                    url,
-                    headers: config.headers.clone(),
-                    session_id: Mutex::new(None),
+            transport @ ("sse" | "http" | "streamable-http") => {
+                info!("MCP server '{}' connecting via {}", name, transport);
+                let client = if transport == "sse" {
+                    connect_sse(&config).await?
+                } else {
+                    connect_sdk(http_config(&config, "http")?).await?
                 };
-                self.conns
-                    .insert(name.to_string(), Transport::Http(Arc::new(conn)));
+                return self.connected(name, client);
             }
             "ws" | "wss" | "websocket" => {
                 use futures::StreamExt;
@@ -220,6 +258,7 @@ impl McpClientManager {
             }
         }
 
+        // Solo WebSocket llega aquí: el SDK ya hizo el saludo y el catálogo de los demás.
         if let Some(state) = self.servers.get_mut(name) {
             state.status = "connecting".into();
             state.last_error = None;
@@ -235,13 +274,13 @@ impl McpClientManager {
                 "clientInfo": {"name": "hivecyber", "version": "0.1.0"},
             }
         });
-        let _ = self.send_jsonrpc(name, &init_req).await?;
+        let _ = self.send_jsonrpc(name, &init_req, true).await?;
 
         let notif = serde_json::json!({
             "jsonrpc": "2.0",
             "method": "notifications/initialized"
         });
-        let _ = self.send_jsonrpc_notification(name, &notif).await?;
+        let _ = self.send_jsonrpc(name, &notif, false).await?;
 
         let list_tools = serde_json::json!({
             "jsonrpc": "2.0",
@@ -249,7 +288,7 @@ impl McpClientManager {
             "method": "tools/list",
             "params": {}
         });
-        let resp = self.send_jsonrpc(name, &list_tools).await?;
+        let resp = self.send_jsonrpc(name, &list_tools, true).await?;
 
         if let Some(tools_arr) = resp
             .get("result")
@@ -284,6 +323,27 @@ impl McpClientManager {
         Ok(())
     }
 
+    fn connected(&mut self, name: &str, client: Arc<McpClient>) -> Result<()> {
+        let tools: Vec<McpTool> = client
+            .tools()
+            .iter()
+            .map(|t| McpTool {
+                name: t.name.clone(),
+                description: t.description.clone(),
+                parameters: t.input_schema.clone(),
+                server_name: name.to_string(),
+            })
+            .collect();
+        info!("MCP server '{}' connected with {} tools", name, tools.len());
+        self.conns.insert(name.to_string(), Transport::Sdk(client));
+        if let Some(state) = self.servers.get_mut(name) {
+            state.tools = tools;
+            state.status = "connected".into();
+            state.last_error = None;
+        }
+        Ok(())
+    }
+
     pub async fn connect_all(&mut self) -> Vec<String> {
         let names: Vec<String> = self.servers.keys().cloned().collect();
         let mut errors = Vec::new();
@@ -296,12 +356,9 @@ impl McpClientManager {
     }
 
     pub async fn disconnect_server(&mut self, name: &str) -> Result<()> {
-        if let Some(transport) = self.conns.remove(name) {
-            // Only stdio owns a child process to reap; HTTP is stateless per request.
-            if let Transport::Stdio(conn) = transport {
-                let mut c = conn.lock().await;
-                let _ = c.child.kill().await;
-            }
+        // Cierra la sesión y, en stdio, el proceso hijo.
+        if let Some(Transport::Sdk(client)) = self.conns.remove(name) {
+            client.close().await;
         }
         if let Some(state) = self.servers.get_mut(name) {
             state.status = "disconnected".into();
@@ -317,106 +374,79 @@ impl McpClientManager {
         }
     }
 
-    pub async fn call_tool(
-        &mut self,
-        server: &str,
-        tool: &str,
-        args: &serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        let next_id = {
-            let mut counter = self.req_id.lock().await;
-            *counter += 1;
-            *counter
+    /// Llama a una tool. Si la conexión se había cerrado, reconecta antes de enviar. Si se pierde
+    /// durante la llamada NO la repite: pudo haberse ejecutado (y tocado un objetivo), así que se
+    /// devuelve el error y la siguiente llamada reconecta.
+    pub async fn call_tool(&mut self, server: &str, tool: &str, args: &Value) -> Result<Value> {
+        let lost = match self.conns.get(server) {
+            Some(Transport::Sdk(client)) => client.is_closed(),
+            Some(Transport::Ws(_)) => false,
+            // Un WebSocket caído en la llamada anterior; un servidor nunca conectado sigue siendo error.
+            None => self.servers.get(server).is_some_and(|s| s.status == "lost"),
         };
-
-        let req = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": next_id,
-            "method": "tools/call",
-            "params": {
-                "name": tool,
-                "arguments": args,
-            }
-        });
-
-        // On a transport failure over a persistent connection (stale stdio/ws
-        // session), reconnect once with backoff and retry the call.
-        let resp = match self.send_jsonrpc(server, &req).await {
-            Ok(r) => r,
-            Err(e) if self.is_persistent(server) => {
-                tracing::warn!("mcp '{}' call failed ({}); reconnecting…", server, e);
-                self.reconnect_server(server)
-                    .await
-                    .with_context(|| format!("reconnect {}", server))?;
-                self.send_jsonrpc(server, &req).await?
-            }
-            Err(e) => return Err(e),
-        };
-
-        if let Some(err) = resp.get("error") {
-            return Err(anyhow::anyhow!("mcp error: {}", err));
+        if lost {
+            tracing::warn!("mcp '{}': conexión perdida; reconectando", server);
+            self.reconnect_server(server)
+                .await
+                .with_context(|| format!("reconnect {}", server))?;
         }
 
-        Ok(resp.get("result").cloned().unwrap_or(serde_json::Value::Null))
-    }
-
-    async fn send_jsonrpc(&self, server: &str, req: &serde_json::Value) -> Result<serde_json::Value> {
-        let transport = self
-            .conns
-            .get(server)
-            .ok_or_else(|| anyhow::anyhow!("server not connected: {}", server))?;
-
-        match transport {
-            Transport::Stdio(conn) => {
-                let conn = conn.clone();
-                let mut c = conn.lock().await;
-                let json = serde_json::to_string(req)?;
-                c.stdin.write_all(format!("{}\n", json).as_bytes()).await?;
-                c.stdin.flush().await?;
-
-                let reader = c.stdout.clone();
-                drop(c);
-                let mut reader = reader.lock().await;
-                let mut line = String::new();
-                reader.read_line(&mut line).await?;
-
-                serde_json::from_str(&line).with_context(|| {
-                    format!("parse mcp resp: {}", line.chars().take(200).collect::<String>())
-                })
-            }
-            Transport::Http(conn) => http_send(conn, req).await,
-            Transport::Ws(conn) => ws_send(conn, req, true).await,
-        }
-    }
-
-    async fn send_jsonrpc_notification(&self, server: &str, req: &serde_json::Value) -> Result<()> {
-        match self.conns.get(server) {
-            Some(Transport::Stdio(conn)) => {
-                let mut c = conn.lock().await;
-                let json = serde_json::to_string(req)?;
-                c.stdin.write_all(format!("{}\n", json).as_bytes()).await?;
-                c.stdin.flush().await?;
-            }
-            Some(Transport::Http(conn)) => {
-                // Notifications carry no id; a 202/empty body is expected.
-                let _ = http_send(conn, req).await;
+        let result = match self.conns.get(server) {
+            None => bail!("server not connected: {}", server),
+            Some(Transport::Sdk(client)) => {
+                let args = if args.is_null() { json!({}) } else { args.clone() };
+                let request = client.start_call(tool.to_string(), args, json!({}))?;
+                match request.result().await {
+                    // El SDK envuelve los errores de la tool; el agente espera el resultado MCP tal cual.
+                    Ok(mut value) if value["error"]["code"] == "MCP_TOOL_ERROR" => {
+                        return Ok(value["error"]["result"].take());
+                    }
+                    Ok(value) => return Ok(value),
+                    Err(SdkError::McpRemote(message)) => bail!("mcp error: {}", message),
+                    Err(error) => Err(error.into()),
+                }
             }
             Some(Transport::Ws(conn)) => {
-                // Notification: write only, do not wait for a response frame.
-                let _ = ws_send(conn, req, false).await;
+                let conn = conn.clone();
+                self.req_id += 1;
+                let req = json!({
+                    "jsonrpc": "2.0",
+                    "id": self.req_id,
+                    "method": "tools/call",
+                    "params": {"name": tool, "arguments": args},
+                });
+                ws_send(&conn, &req, true).await
             }
-            None => {}
+        };
+        match result {
+            Ok(resp) => {
+                if let Some(err) = resp.get("error") {
+                    bail!("mcp error: {}", err);
+                }
+                Ok(resp.get("result").cloned().unwrap_or(Value::Null))
+            }
+            Err(error) => {
+                let error: anyhow::Error = error;
+                if matches!(self.conns.get(server), Some(Transport::Ws(_))) {
+                    self.conns.remove(server);
+                }
+                if let Some(state) = self.servers.get_mut(server) {
+                    state.status = "lost".into();
+                    state.last_error = Some(error.to_string());
+                }
+                Err(error.context(format!(
+                    "mcp '{server}': conexión perdida durante '{tool}'. No se repitió: pudo haberse \
+                     ejecutado; comprueba su efecto antes de volver a llamarla"
+                )))
+            }
         }
-        Ok(())
     }
 
-    /// Whether a transport is persistent (a dropped connection can be
-    /// re-established). HTTP is stateless per request, so it never needs one.
-    fn is_persistent(&self, server: &str) -> bool {
-        matches!(
-            self.conns.get(server),
-            Some(Transport::Stdio(_)) | Some(Transport::Ws(_))
-        )
+    async fn send_jsonrpc(&self, server: &str, req: &Value, wait: bool) -> Result<Value> {
+        match self.conns.get(server) {
+            Some(Transport::Ws(conn)) => ws_send(conn, req, wait).await,
+            _ => bail!("server not connected: {}", server),
+        }
     }
 
     /// Tear down and re-establish a server's connection with exponential backoff
@@ -432,7 +462,14 @@ impl McpClientManager {
         tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
 
         let _ = self.disconnect_server(name).await;
-        self.connect_server(name).await?;
+        if let Err(error) = self.connect_server(name).await {
+            // Sigue "perdido": la próxima llamada lo vuelve a intentar.
+            if let Some(state) = self.servers.get_mut(name) {
+                state.status = "lost".into();
+                state.last_error = Some(error.to_string());
+            }
+            return Err(error);
+        }
         if let Some(state) = self.servers.get_mut(name) {
             state.reconnect_attempts = 0; // success resets the backoff
         }
@@ -503,67 +540,4 @@ async fn ws_send(
             None => return Err(anyhow::anyhow!("ws stream ended")),
         }
     }
-}
-
-/// POST one JSON-RPC message over the streamable-HTTP transport and return the
-/// parsed response. Captures the `Mcp-Session-Id` header from the first reply
-/// and echoes it on later requests; accepts both `application/json` bodies and
-/// `text/event-stream` frames (the response rides the first `data:` line).
-async fn http_send(conn: &HttpConnection, req: &serde_json::Value) -> Result<serde_json::Value> {
-    let mut builder = conn
-        .client
-        .post(&conn.url)
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream");
-
-    for (k, v) in &conn.headers {
-        builder = builder.header(k, v);
-    }
-    if let Some(sid) = conn.session_id.lock().await.clone() {
-        builder = builder.header("Mcp-Session-Id", sid);
-    }
-
-    let resp = builder.json(req).send().await.context("mcp http POST")?;
-    let status = resp.status();
-
-    // Persist a session id handed back by the server (usually on initialize).
-    if let Some(sid) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
-        *conn.session_id.lock().await = Some(sid.to_string());
-    }
-
-    let ctype = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    let body = resp.text().await.unwrap_or_default();
-
-    // A notification (no id) may come back 202 with an empty body.
-    if body.trim().is_empty() {
-        if status.is_success() {
-            return Ok(serde_json::Value::Null);
-        }
-        return Err(anyhow::anyhow!("mcp http {}: empty body", status));
-    }
-
-    if ctype.contains("text/event-stream") {
-        // Return the JSON payload of the first `data:` line that parses.
-        for line in body.lines() {
-            let line = line.trim();
-            if let Some(data) = line.strip_prefix("data:") {
-                let data = data.trim();
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
-                    return Ok(v);
-                }
-            }
-        }
-        return Err(anyhow::anyhow!(
-            "mcp sse: no data frame parsed ({})",
-            body.chars().take(200).collect::<String>()
-        ));
-    }
-
-    serde_json::from_str(&body)
-        .with_context(|| format!("parse mcp http resp: {}", body.chars().take(200).collect::<String>()))
 }

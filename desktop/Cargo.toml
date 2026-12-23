@@ -1,0 +1,33 @@
+[package]
+name = "hivecyber-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["John Paez"]
+description = "App de escritorio (GPUI) de hiveCyber: cliente nativo de hivecyber-gateway"
+
+# Workspace propio: `cargo test --workspace` en la raíz no compila GPUI.
+[workspace]
+
+[dependencies]
+gpui-kit = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
+tokio-tungstenite = "0.24"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[features]
+# Solo para verificar la UI (GPUI_KIT_DRIVER); nunca en la versión instalada.
+driver = ["gpui-kit/driver"]
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

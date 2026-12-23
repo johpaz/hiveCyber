@@ -79,7 +79,7 @@ async fn sse_transport_connects_lists_and_calls() {
             let response: String = match method.as_str() {
                 "initialize" => {
                     // Reply over SSE and hand out a session id.
-                    let payload = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"mock","version":"1"}}}"#;
+                    let payload = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"mock","version":"1"}}}"#;
                     let sse = format!("event: message\ndata: {}\n\n", payload);
                     format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nMcp-Session-Id: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -163,4 +163,41 @@ async fn sse_transport_connects_lists_and_calls() {
     // The server confirms the client echoed the session id on tools/list.
     let saw_session_echo = server.await.unwrap();
     assert!(saw_session_echo, "client did not echo Mcp-Session-Id");
+}
+
+/// Con `transport: "sse"`, un servidor que solo habla HTTP+SSE clásico también conecta.
+#[tokio::test]
+async fn sse_falls_back_to_the_classic_transport() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/sse", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut events: Option<tokio::net::TcpStream> = None;
+        loop {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let (head, body) = read_request(&mut s).await;
+            if head.starts_with("GET /sse") {
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: endpoint\ndata: /messages\n\n").await.unwrap();
+                events = Some(s);
+                continue;
+            }
+            let status = if head.starts_with("POST /messages") { "202 Accepted" } else { "405 Method Not Allowed" };
+            s.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+            let req: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let result = match req["method"].as_str().unwrap() {
+                "initialize" => serde_json::json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"m","version":"1"}}),
+                "tools/list" => serde_json::json!({"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}),
+                "tools/call" => serde_json::json!({"content":[{"type":"text","text":"pong"}]}),
+                _ => continue,
+            };
+            if let Some(e) = events.as_mut() {
+                let msg = serde_json::json!({"jsonrpc":"2.0","id":req["id"],"result":result});
+                e.write_all(format!("event: message\ndata: {msg}\n\n").as_bytes()).await.unwrap();
+            }
+        }
+    });
+    let mut mgr = McpClientManager::new();
+    mgr.register("c", serde_json::from_value(serde_json::json!({"transport":"sse","url":url})).unwrap());
+    mgr.connect_server("c").await.unwrap();
+    let r = mgr.call_tool("c", "echo", &serde_json::json!({})).await.unwrap();
+    assert_eq!(r["content"][0]["text"], "pong");
 }

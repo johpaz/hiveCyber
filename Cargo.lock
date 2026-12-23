@@ -1290,13 +1290,12 @@ name = "hivecyber-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "futures",
- "reqwest 0.12.28",
+ "hive-agent-core",
  "rustls",
  "serde",
  "serde_json",
- "thiserror 2.0.20",
+ "tempfile",
  "tokio",
  "tokio-tungstenite",
  "tracing",
@@ -1308,7 +1307,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "futures",
  "hive-agent-core",
  "serde",
  "serde_json",

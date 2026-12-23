@@ -945,7 +945,7 @@ for line in sys.stdin:
     if not line: continue
     r=json.loads(line); rid=r.get("id"); m=r.get("method")
     if rid is None: continue
-    if m=="initialize": send({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"t","version":"1"}}})
+    if m=="initialize": send({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"t","version":"1"}}})
     elif m=="tools/list": send({"jsonrpc":"2.0","id":rid,"result":{"tools":TOOLS}})
     elif m=="tools/call":
         a=r["params"]["arguments"]; send({"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":str(a["a"]+a["b"])}]}})

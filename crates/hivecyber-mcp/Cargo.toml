@@ -10,11 +10,13 @@ tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
-thiserror = { workspace = true }
 tracing = { workspace = true }
-async-trait = { workspace = true }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots", "connect"] }
 futures = { workspace = true }
-reqwest = { workspace = true }
+hive-agent-core = { workspace = true }
 # Solo para fijar el motor criptográfico de `wss://` (ver `connect_server`).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+
+[dev-dependencies]
+tempfile = "3"

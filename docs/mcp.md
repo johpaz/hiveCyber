@@ -2,14 +2,11 @@
 
 ## Resumen
 
-hiveCyber implementa MCP nativamente en Rust, sin depender del crate `rmcp`. El
-protocolo es JSON-RPC 2.0 con tres transportes: **stdio** (proceso hijo),
-**streamable-HTTP / SSE** (`reqwest`, con eco de `Mcp-Session-Id`) y **WebSocket**
-(`tokio-tungstenite` + rustls para `wss://`). Los servers se persisten en la
-colección `mcp_servers`, se conectan en el arranque de `chat`/`run`, y cada tool
-descubierta se expone al agente como una tool normal (`McpToolProxy`) que fluye
-por el tool-selector BM25. Las conexiones persistentes (stdio/ws) tienen
-**reconnect con backoff exponencial** ante una sesión caída.
+El cliente MCP es el del SDK de Hive (`hive-agent-core`) para **stdio**, **streamable HTTP** y
+**HTTP+SSE clásico**. **WebSocket**, que el SDK no cubre, es propio (`tokio-tungstenite`). Los
+servers se persisten en la colección `mcp_servers`, se conectan en el arranque de `chat`/`run`, y
+cada tool descubierta se expone al agente como una tool normal (`McpToolProxy`) que fluye por el
+tool-selector BM25, con el control de alcance de la EngagementPolicy por delante.
 
 ## Arquitectura
 
@@ -18,9 +15,7 @@ crates/hivecyber-mcp/src/lib.rs
 ├── McpServerConfig     (transport, command, args, env, url, headers, enabled)
 ├── McpTool             ({ name, description, parameters, server_name })
 ├── McpServerState      ({ name, config, status, tools, last_error })
-├── StdioConnection     (child: tokio::process::Child, stdin, stdout)
-├── HttpConnection      (reqwest::Client, url, headers, session_id)  ← SSE/HTTP
-├── Transport           (Stdio | Http)
+├── Transport           (Sdk(McpClient) | Ws)
 └── McpClientManager    (servers + conns + req_id)
 
 crates/hivecyber-core/src/agent/mcp_integration.rs
@@ -47,18 +42,22 @@ pub fn list_tools(&self) -> Vec<&McpTool>;
 ## Transportes
 
 ### stdio
-`spawn` del `command` con `args`/`env`; JSON-RPC line-delimited sobre stdin/stdout
-(stderr descartado). El proceso hijo se reap-ea en `disconnect_server`.
+Proceso hijo con JSON-RPC por líneas (stderr descartado); se cierra en `disconnect_server`.
 
-### streamable-HTTP / SSE
-Cada mensaje JSON-RPC se hace `POST` a `url` con
-`Accept: application/json, text/event-stream`. La respuesta se acepta como cuerpo
-`application/json` **o** como el primer frame `data:` de un `text/event-stream`.
-El `Mcp-Session-Id` devuelto en `initialize` se guarda y se re-envía en cada
-request posterior. Transports admitidos: `sse`, `http`, `streamable-http`.
+**El proceso no hereda el entorno de hiveCyber**, que contiene claves. Solo recibe `PATH`, `HOME`,
+`USER`, temporales, idioma/zona horaria y las carpetas de usuario de Windows. Lo demás se declara
+con `--env NOMBRE=valor`. Para no guardar un secreto en la base de datos, `--env 'TOKEN=${TOKEN}'`
+(entre comillas simples) lo toma del entorno de hiveCyber al conectar; si no existe, la conexión
+falla y dice cuál falta. Un servidor con ventana necesita declarar también `DISPLAY` o
+`WAYLAND_DISPLAY` y `XDG_RUNTIME_DIR`.
 
-Cubierto por el test de integración `crates/hivecyber-mcp/tests/sse_transport.rs`
-(servidor mock: initialize sobre SSE + session id, tools/list como JSON, tools/call).
+### streamable HTTP y SSE
+- `http` / `streamable-http`: un `POST` por mensaje, con eco de `Mcp-Session-Id`. No sigue redirecciones.
+- `sse`: prueba streamable HTTP y, si falla, HTTP+SSE clásico (`GET` + evento `endpoint`).
+
+El SDK es estricto con el protocolo: el servidor debe declarar la capacidad `tools`, cada tool un
+`inputSchema` de tipo `object`, y los argumentos se validan contra él antes de enviarlos. Se
+negocia desde `2025-11-25` hasta `2024-11-05`.
 
 ### WebSocket
 Conexión persistente vía `tokio-tungstenite` (rustls habilita `wss://`; los
@@ -67,18 +66,16 @@ la respuesta es el siguiente frame JSON-RPC (se saltan pings y notificaciones
 server→cliente). Transports admitidos: `ws`, `wss`, `websocket`. Cubierto por
 `crates/hivecyber-mcp/tests/ws_transport.rs` (servidor WS real).
 
-### Reconnect con backoff
-`call_tool` sobre un transporte persistente (stdio/ws) que falla por sesión caída
-dispara `reconnect_server`: desconecta, espera `min(5s, 200ms·2^intentos)`,
-reconecta (re-`initialize` + `tools/list`) y reintenta la llamada una vez. Un
-reconnect exitoso resetea `reconnect_attempts`. HTTP es stateless por request, así
-que no necesita reconnect.
+### Conexión perdida
+Una llamada interrumpida **no se repite**: pudo haberse ejecutado y tocado un objetivo. El agente
+recibe el error, el server queda en estado `lost` y la siguiente llamada reconecta antes de enviar
+(espera `min(5s, 200ms·2^intentos)`). Topes: 120 s para conectar, 300 s por llamada (en WebSocket
+aplica el tope general de tools).
 
 ## Protocolo JSON-RPC 2.0
 
 `initialize` → `notifications/initialized` → `tools/list` en connect;
-`tools/call` en cada invocación. (Ejemplos de payloads sin cambios respecto al
-estándar MCP 2024-11-05.)
+`tools/call` en cada invocación.
 
 ## Integración con el agente (tool-sync)
 
