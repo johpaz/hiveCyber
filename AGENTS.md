@@ -5,7 +5,7 @@ Harness Rust de agentes (Caelum + 8 workers) para bug bounty autorizado en Bugcr
 ## Operar
 - `scripts/gateway.sh start|stop|restart|status|token|logs|register-browser`. Estado persistente en `.hivecyber/gateway/` (ignorado por git). Usa `HIVECYBER_GATEWAY_HOME`; no heredar `HIVECYBER_HOME` del shell.
 - No ejecutes la CLI contra el mismo home mientras el gateway esté activo (HiveDb sin locking entre procesos).
-- Proveedor `hiveagents` → `https://llm.hiveagents.io/v1` (Qwen4 35B normal y abliterated; una petición a la vez). La clave se guarda con `scripts/set-provider-key.sh hiveagents` desde el portapapeles o desde la app; nunca por el chat.
+- Dos proveedores del servidor propio, cada uno con su clave y una petición a la vez entre ambos: `hiveagents` → `https://llm.hiveagents.io/v1` (Qwen4 35B normal) y `hiveagents-cyber` → `https://llm.hiveagents.io/cyber/v1` (`qwen4-35b-a3b-abliterated`). La clave se guarda con `scripts/set-provider-key.sh <proveedor>` desde el portapapeles o desde la app; nunca por el chat.
 - Tests: `cargo test --workspace`.
 
 ## Reglas con programas de bug bounty

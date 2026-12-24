@@ -2,16 +2,16 @@ use crate::registry::ProviderRegistry;
 use crate::traits::*;
 
 #[test]
-fn test_registry_lists_all_16_providers() {
+fn test_registry_lists_all_17_providers() {
     let reg = ProviderRegistry::new();
     let providers = reg.list_providers();
-    assert_eq!(providers.len(), 16, "expected 16 providers, got {}", providers.len());
+    assert_eq!(providers.len(), 17, "expected 17 providers, got {}", providers.len());
 
     let expected = [
         "anthropic", "openai", "gemini", "ollama",
         "groq", "mistral", "openrouter", "deepseek",
         "kimi", "nvidia", "qwen", "minimax",
-        "z-ai", "modelscope", "opencode-go", "hiveagents",
+        "z-ai", "modelscope", "opencode-go", "hiveagents", "hiveagents-cyber",
     ];
     for id in &expected {
         assert!(
@@ -290,5 +290,6 @@ fn hiveagents_turns_thinking_off_on_any_address() {
     };
     assert_eq!(off("hiveagents", "https://llm.example/v1"), false);
     assert_eq!(off("hiveagents", "http://127.0.0.1:3002/v1"), false);
+    assert_eq!(off("hiveagents-cyber", "https://llm.example/cyber/v1"), false);
     assert!(off("groq", "https://api.example/v1").is_null());
 }

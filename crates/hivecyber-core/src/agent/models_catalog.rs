@@ -162,7 +162,8 @@ pub fn model_catalog() -> Vec<ModelDoc> {
         // Servidor propio (llm-api). El id es el nombre del GGUF, y el contexto el que se pide al
         // cargarlo (50000), no el máximo del modelo.
         m("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", "hiveagents", "Qwen4 35B-A3B", 50000, 0.0, 0.0, &["chat", "streaming", "reasoning", "function_calling"]),
-        m("Qwen4-35B-A3B-abliterated-UD-Q4_K_M-00001-of-00002.gguf", "hiveagents", "Qwen4 35B-A3B abliterated (menos rechazos)", 50000, 0.0, 0.0, &["chat", "streaming", "reasoning", "function_calling"]),
+        // API de ciberseguridad del mismo servidor: nombres cortos y 65536 de contexto.
+        m("qwen4-35b-a3b-abliterated", "hiveagents-cyber", "Qwen4 35B-A3B abliterated (menos rechazos)", 65536, 0.0, 0.0, &["chat", "streaming", "reasoning", "function_calling"]),
     ]
 }
 

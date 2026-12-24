@@ -114,6 +114,13 @@ impl ProviderRegistry {
                 default_model: "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf".into(),
                 api_key_env: "HIVEAGENTS_API_KEY".into(),
             },
+            ProviderConfig {
+                id: "hiveagents-cyber".into(),
+                // La API de ciberseguridad del mismo servidor: clave propia y carga bajo demanda.
+                base_url: "https://llm.hiveagents.io/cyber/v1".into(),
+                default_model: "qwen4-35b-a3b-abliterated".into(),
+                api_key_env: "HIVEAGENTS_CYBER_API_KEY".into(),
+            },
         ];
 
         ProviderRegistry { configs }
@@ -202,6 +209,7 @@ impl ProviderRegistry {
             ("modelscope", "MODELSCOPE_API_KEY"),
             ("opencode-go", "OPENCODE_GO_API_KEY"),
             ("hiveagents", "HIVEAGENTS_API_KEY"),
+            ("hiveagents-cyber", "HIVEAGENTS_CYBER_API_KEY"),
         ]
         .into_iter()
         .collect();

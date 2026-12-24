@@ -39,8 +39,10 @@ pub struct SdkProvider {
 /// `hiveagents` (llm-api) arranca llama-server con un solo hueco: varios agentes a la vez
 /// agotan el tiempo de espera unos a otros. Se atiende de una en una, salvo que se indique
 /// `HIVECYBER_HIVEAGENTS_PARALLEL`. El resto de proveedores no se limita.
+///
+/// El turno va por máquina, no por ruta: `/v1` y `/cyber/v1` comparten la misma GPU.
 fn server_turns(id: &str, base_url: &str) -> Option<Arc<tokio::sync::Semaphore>> {
-    if id != "hiveagents" {
+    if !is_hiveagents(id) {
         return None;
     }
     static TURNS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>> = OnceLock::new();
@@ -50,7 +52,7 @@ fn server_turns(id: &str, base_url: &str) -> Option<Arc<tokio::sync::Semaphore>>
         .unwrap_or(1)
         .clamp(1, 64);
     let mut map = TURNS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    let key = versioned(base_url, "v1");
+    let key = host_of(base_url);
     Some(map.entry(key).or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(slots))).clone())
 }
 
@@ -80,6 +82,17 @@ fn versioned(base_url: &str, version: &str) -> String {
     } else {
         format!("{base}/{version}")
     }
+}
+
+/// Las dos API del servidor propio: la general y la de ciberseguridad.
+fn is_hiveagents(id: &str) -> bool {
+    matches!(id, "hiveagents" | "hiveagents-cyber")
+}
+
+/// `host[:puerto]` de una base URL.
+fn host_of(base_url: &str) -> String {
+    let rest = base_url.trim().split_once("://").map_or(base_url.trim(), |(_, r)| r);
+    rest.split('/').next().unwrap_or("").to_ascii_lowercase()
 }
 
 fn is_local(base_url: &str) -> bool {
@@ -114,13 +127,14 @@ pub(crate) fn sdk_config(id: &str, api_key: &str, model: &str, base_url: &str) -
             config["timeout_ms"] = json!(OLLAMA_TIMEOUT_MS);
         }
         _ => {
-            config["preset"] = json!(id);
+            // El SDK solo conoce `hiveagents`; la API de ciberseguridad habla igual.
+            config["preset"] = json!(if is_hiveagents(id) { "hiveagents" } else { id });
             config["base_url"] = json!(versioned(base_url, "v1"));
             if id != "openai" {
                 // Los compatibles no siempre conocen `max_completion_tokens`.
                 config["output_token_parameter"] = json!("max_tokens");
             }
-            if is_local(base_url) || id == "hiveagents" {
+            if is_local(base_url) || is_hiveagents(id) {
                 // Los Qwen de llama-server gastan el turno razonando si no se les apaga.
                 config["profile"] = json!({
                     "thinking": true,

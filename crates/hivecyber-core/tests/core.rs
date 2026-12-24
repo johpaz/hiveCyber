@@ -1044,11 +1044,14 @@ async fn test_resolve_context_budget_from_catalog() {
     let db = temp_db().await;
     sync_catalog(&db).await;
 
-    // hiveagents se carga con ctx 50000 → budget = 50000 * 0.70 = 35000.
-    let hive: Vec<String> = model_catalog().into_iter().filter(|m| m.provider_id == "hiveagents").map(|m| m.model_id).collect();
-    assert_eq!(hive, ["Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", "Qwen4-35B-A3B-abliterated-UD-Q4_K_M-00001-of-00002.gguf"]);
-    for id in &hive {
-        assert_eq!(resolve_context_budget(&db, "hiveagents", id, 24000).await, 35_000);
+    // Un Qwen 4 por API: el general se carga con ctx 50000 y el de ciberseguridad con 65536.
+    for (provider, model, budget) in [
+        ("hiveagents", "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", 35_000),
+        ("hiveagents-cyber", "qwen4-35b-a3b-abliterated", 45_875),
+    ] {
+        let ids: Vec<String> = model_catalog().into_iter().filter(|m| m.provider_id == provider).map(|m| m.model_id).collect();
+        assert_eq!(ids, [model]);
+        assert_eq!(resolve_context_budget(&db, provider, model, 24000).await, budget);
     }
 
     // A 1M-ctx anthropic model → 700000.

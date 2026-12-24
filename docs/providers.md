@@ -37,7 +37,7 @@ pub struct LlmResponse {
 
 ## Adaptador (`crates/hivecyber-providers/src/sdk.rs`)
 
-Los 16 providers pasan por un único adaptador, `SdkProvider`, sobre el crate publicado
+Los 17 providers pasan por un único adaptador, `SdkProvider`, sobre el crate publicado
 [`hive-agent-core`](https://crates.io/crates/hive-agent-core). El SDK pone el protocolo, el perfil
 de cada proveedor (nombres de tools, esquemas, `reasoning_content`, cabeceras) y los reintentos.
 

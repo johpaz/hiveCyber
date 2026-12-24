@@ -15,7 +15,7 @@ configurar → definir alcance → operar → auditar. Empieza aquí.
 |---|---|---|
 | Workspace Cargo (7 crates) | — | `cargo build --release` OK |
 | HiveDB documental (15 collections) | 10 | insert/get/delete/list/overwrite |
-| ProviderRegistry (16 providers, base URLs/modelos alineados a Hive) | 38 | Adaptador único sobre `hive-agent-core` |
+| ProviderRegistry (17 providers, base URLs/modelos alineados a Hive) | 38 | Adaptador único sobre `hive-agent-core` |
 | ToolRegistry (38 tools base) + `cli_exec` gating | 29+ | base/recon/vulns/exploit/forensics/web/office, `--allow-cli-exec` |
 | SkillLoader (17 skills bundled) | 8 | YAML frontmatter + walkdir |
 | DurableQueue + DispatchLoop | 6 | cola del SDK, avisos de éxito y fallo, trabajos interrumpidos, importación de la cola anterior |
