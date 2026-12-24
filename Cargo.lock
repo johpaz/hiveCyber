@@ -1189,9 +1189,9 @@ checksum = "fc0fef456e4baa96da950455cd02c081ca953b141298e41db3fc7e36b1da849c"
 
 [[package]]
 name = "hive-agent-core"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70fbc55265ffa350f751e08648c0d6dd71e67af8138c2c792bb5f72ae098eefb"
+checksum = "ef6a0fa80afe262c3658c983990b40f81925044f6844340ab321347ce3e27936"
 dependencies = [
  "hivedb-core",
  "jsonschema",
@@ -4171,7 +4171,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
