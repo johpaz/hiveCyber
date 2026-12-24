@@ -22,7 +22,7 @@ Todas se atan a `127.0.0.1` — **nunca** las expongas a una red.
 docker compose -f e2e/docker-compose.yml up -d
 
 # 2) Configura un provider LLM (una vez): key cifrada o env var
-hivecyber provider set hiveagents --api-key <KEY> --model Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+hivecyber provider set hiveagents --api-key <KEY> --model Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf
 hivecyber provider default hiveagents
 # (o export ANTHROPIC_API_KEY=… / HIVEAGENTS_API_KEY=…)
 

@@ -109,9 +109,9 @@ impl ProviderRegistry {
             },
             ProviderConfig {
                 id: "hiveagents".into(),
-                // Endpoint dedicado de ciberseguridad (llm-api: src/cyber/server.ts), clave propia.
-                base_url: "http://127.0.0.1:3002/v1".into(),
-                default_model: "cybertiel-35b".into(),
+                // Servidor propio de modelos (llm-api).
+                base_url: "https://llm.hiveagents.io/v1".into(),
+                default_model: "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf".into(),
                 api_key_env: "HIVEAGENTS_API_KEY".into(),
             },
         ];

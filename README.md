@@ -118,7 +118,7 @@ hivecyber run "Escanea 10.0.0.0/24 y reporta hallazgos"
 hivecyber run "Explota 10.0.0.5 con EternalBlue" --unsafe-mode --allowlist-hosts targets.txt
 
 # Configurar provider + API key (cifrada) y modelo por defecto
-hivecyber provider set hiveagents --api-key <KEY> --model Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+hivecyber provider set hiveagents --api-key <KEY> --model Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf
 hivecyber provider default hiveagents
 hivecyber provider list
 

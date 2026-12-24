@@ -5,7 +5,7 @@ Harness Rust de agentes (Caelum + 8 workers) para bug bounty autorizado en Bugcr
 ## Operar
 - `scripts/gateway.sh start|stop|restart|status|token|logs|register-browser`. Estado persistente en `.hivecyber/gateway/` (ignorado por git). Usa `HIVECYBER_GATEWAY_HOME`; no heredar `HIVECYBER_HOME` del shell.
 - No ejecutes la CLI contra el mismo home mientras el gateway esté activo (HiveDb sin locking entre procesos).
-- Proveedor `hiveagents` → `http://127.0.0.1:3002/v1` (5 modelos cyber). La clave se guarda con `scripts/set-provider-key.sh hiveagents` desde el portapapeles o desde la app; nunca por el chat.
+- Proveedor `hiveagents` → `https://llm.hiveagents.io/v1` (Qwen4 35B normal y abliterated; una petición a la vez). La clave se guarda con `scripts/set-provider-key.sh hiveagents` desde el portapapeles o desde la app; nunca por el chat.
 - Tests: `cargo test --workspace`.
 
 ## Reglas con programas de bug bounty
@@ -17,4 +17,4 @@ Harness Rust de agentes (Caelum + 8 workers) para bug bounty autorizado en Bugcr
 - Cookies/tokens en `sessions/` (0600), nunca en el chat ni en commits.
 
 ## Pendiente
-Probar con datos reales la app (Runs, Hallazgos, Evidencia) y en un navegador real la extensión `tools/browser-capture`, aplicar skills/MCP sin reiniciar el gateway, aprobaciones por `run_id`, probar cybertiel-35b con herramientas en Juice Shop, empujar `feat/artex-control` y abrir PR.
+Probar con datos reales la app (Runs, Hallazgos, Evidencia) y en un navegador real la extensión `tools/browser-capture`, aplicar skills/MCP sin reiniciar el gateway, aprobaciones por `run_id`, probar los dos Qwen4 con herramientas en Juice Shop, empujar `feat/artex-control` y abrir PR.

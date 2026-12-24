@@ -120,8 +120,8 @@ pub(crate) fn sdk_config(id: &str, api_key: &str, model: &str, base_url: &str) -
                 // Los compatibles no siempre conocen `max_completion_tokens`.
                 config["output_token_parameter"] = json!("max_tokens");
             }
-            if is_local(base_url) {
-                // Los Qwen3 de llama-server gastan el turno razonando si no se les apaga.
+            if is_local(base_url) || id == "hiveagents" {
+                // Los Qwen de llama-server gastan el turno razonando si no se les apaga.
                 config["profile"] = json!({
                     "thinking": true,
                     "thinking_kwargs": [{"models": [model], "kwargs": {"enable_thinking": false}}],

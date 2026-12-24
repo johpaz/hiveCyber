@@ -282,3 +282,13 @@ fn test_call_request_construction() {
     assert_eq!(req.messages.len(), 1);
     assert_eq!(req.max_tokens, Some(4096));
 }
+/// Sin esto un Qwen razona hasta agotar el tiempo de la petición, también en el servidor remoto.
+#[test]
+fn hiveagents_turns_thinking_off_on_any_address() {
+    let off = |id: &str, url: &str| {
+        crate::sdk::sdk_config(id, "k", "m", url)["profile"]["thinking_kwargs"][0]["kwargs"]["enable_thinking"].clone()
+    };
+    assert_eq!(off("hiveagents", "https://llm.example/v1"), false);
+    assert_eq!(off("hiveagents", "http://127.0.0.1:3002/v1"), false);
+    assert!(off("groq", "https://api.example/v1").is_null());
+}

@@ -97,7 +97,7 @@ Seed automatico en primer `chat` o `run`:
 
 ```bash
 # Guarda la API key (cifrada AES-256-GCM) + base-url/modelo opcionales
-hivecyber provider set hiveagents --api-key <KEY> --model Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+hivecyber provider set hiveagents --api-key <KEY> --model Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf
 hivecyber provider set openai --base-url https://proxy.local/v1
 
 hivecyber provider list               # tabla: provider, key set?, default, modelo

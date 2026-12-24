@@ -21,7 +21,7 @@ pub struct ProvidersPage {
 impl EventEmitter<Nav> for ProvidersPage {}
 
 const LOCAL: &str = "hiveagents";
-const LOCAL_URL: &str = "http://127.0.0.1:3002/v1";
+const LOCAL_URL: &str = "https://llm.hiveagents.io/v1";
 
 impl ProvidersPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -153,7 +153,7 @@ impl ProvidersPage {
                     .child(if key { pill("clave guardada", OK) } else { pill("sin clave", MUTED) }))
                 .child(field("API key", Input::new(&k.key).small()))
                 .child(field("URL base", h_flex().gap_2().child(Input::new(&k.base).small().flex_1()).when(local, |d| {
-                    d.child(Button::new(bid("preset")).label("Usar la local").small().tooltip(LOCAL_URL).on_click(move |_, w, cx| base.update(cx, |b, cx| b.set_value(LOCAL_URL, w, cx))))
+                    d.child(Button::new(bid("preset")).label("Usar la de HiveAgents").small().tooltip(LOCAL_URL).on_click(move |_, w, cx| base.update(cx, |b, cx| b.set_value(LOCAL_URL, w, cx))))
                 })))
                 .child(field("Modelo por defecto", h_flex().gap_1().child(Input::new(&k.model).small().flex_1()).child(model_menu(bid("mm"), &k.model, models))))
                 .when(local, |d| {

@@ -74,12 +74,12 @@ Alternativa por variable de entorno (prevalece sobre lo guardado): `export ANTHR
 
 **Caso hiveagents (backend GGUF local/propio)** requiere cargar el modelo antes de usarlo:
 ```bash
-hivecyber provider set hiveagents --api-key <KEY> --model Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+hivecyber provider set hiveagents --api-key <KEY> --model Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf
 hivecyber provider default hiveagents
 # cargar el modelo en el backend (POST /api/load) y esperar a que quede "loaded":
 curl -sS -X POST https://llm.hiveagents.io/api/load \
   -H "Authorization: Bearer <KEY>" -H "Content-Type: application/json" \
-  -d '{"model":"Qwen3.6-35B-A3B-UD-Q4_K_M.gguf","config":{"ctx":50000}}'
+  -d '{"model":"Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf","config":{"ctx":50000}}'
 curl -sS https://llm.hiveagents.io/api/status -H "Authorization: Bearer <KEY>"   # {"loaded":true,...}
 ```
 
