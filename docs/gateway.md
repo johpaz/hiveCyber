@@ -1,15 +1,12 @@
-# Panel web (Rune) + hivecyber-gateway
+# hivecyber-gateway
 
-Panel de control local para el operador. Frontend en `../panel` (rune-ts + Vite); backend
-`crates/hivecyber-gateway` (axum). **Sustituye la decisión previa "sin UI web"**, pero conserva
-el modelo de seguridad: el navegador nunca es fuente de autorización.
+Proceso local que ejecuta los agentes y expone la API que usa la app de escritorio ([desktop.md](desktop.md)).
+Código en `crates/hivecyber-gateway` (axum). La interfaz nunca es fuente de autorización. No sirve ninguna web.
 
 ## Arranque
 ```bash
-cargo build --release -p hivecyber-gateway
-(cd ../panel && npm install && npm run build)
-hivecyber-gateway --panel-dir ../panel/dist      # imprime el token (también en $HIVECYBER_HOME/gateway.token)
-# desarrollo: (cd ../panel && npm run dev)       # proxy /api → 127.0.0.1:18791
+cargo build --release -p hivecyber-gateway -p hivecyber-worker -p hivecyber-cli
+scripts/gateway.sh start      # o el botón «Arrancar gateway» de la app
 ```
 - Bind por defecto `127.0.0.1`; fuera de loopback exige `--allow-non-loopback`.
 - Auth: `Authorization: Bearer <token>`; el WebSocket del chat usa un ticket de un solo uso (`POST /api/ws-ticket`, 30 s).
@@ -24,16 +21,11 @@ hivecyber-gateway --panel-dir ../panel/dist      # imprime el token (también en
 - **Approval gate**: `ToolMiddleware` no ejecuta una tool de categoría gated (`approval_categories_for_tool`) sin aprobación;
   devuelve `blocked_pending_approval`, el gateway emite `ApprovalRequired` por WS y `approve`/`deny` quedan en el audit log.
   Cada aprobación vale para UNA llamada exacta (herramienta + argumentos), una sola ejecución y 5 min; activar otra política las descarta.
-  Los bloqueos de workers llegan al panel por el bus de eventos. Las aprobaciones por flag `--approve-human` siguen valiendo por proceso.
+  Los bloqueos de workers llegan a la app por el bus de eventos. Las aprobaciones por flag `--approve-human` siguen valiendo por proceso.
 - API keys de providers: write-only (nunca se devuelven); credenciales MCP redactadas.
-
-## Notas de Rune
-- Los `<tr>` insertados dinámicamente por `ListView` se pierden (el parser los descarta): para tablas editables se re-renderiza la página.
-- `view.data` es de solo lectura (mutar en ssitio); un `ListView` comparte y muta el array que recibe.
 
 ## Operación diaria (`scripts/gateway.sh`)
 ```bash
-scripts/gateway.sh panel              # una vez: npm install + build del panel
 scripts/gateway.sh register-browser   # una vez (con el gateway parado): registra el MCP scoped-browser
 scripts/gateway.sh start|stop|restart|status|token|logs
 ```
@@ -43,7 +35,7 @@ scripts/gateway.sh start|stop|restart|status|token|logs
 
 ## Programa con reglas propias (flujo)
 1. Lee el brief y crea `engagements/<programa>/engagement-policy.json` (parte de `_template`).
-2. Panel → Política: guardar borrador → activar. El banner muestra programa, ventana horaria y cabeceras obligatorias.
+2. App → Alcance: guardar borrador → activar. El banner muestra programa, ventana horaria y cabeceras obligatorias.
 3. `required_headers` se envían en todas las peticiones de `web_fetch`, `web_head` y `scoped-browser`.
 4. Si un host devuelve un desafío de Cloudflare, el trabajo pasa al navegador del operador.
 

@@ -146,7 +146,7 @@ impl Shell {
 
     fn on_event(&mut self, ev: Value, window: &mut Window, cx: &mut Context<Self>) {
         match ev["type"].as_str() {
-            Some("run") => {
+            Some("run" | "task") => {
                 if let Some(r) = self.runs.as_ref().and_then(|r| r.upgrade()) {
                     r.update(cx, |p, cx| p.schedule(window, cx));
                 }

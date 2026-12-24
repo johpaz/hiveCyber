@@ -80,6 +80,30 @@ impl RunsPage {
     }
 }
 
+impl RunsPage {
+    /// Una tarea interrumpida pudo tocar ya el objetivo: solo se repite si el operador lo decide.
+    fn decide(&mut self, id: String, retry: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (title, text, ok, path) = if retry {
+            ("Relanzar tarea", "Se interrumpió a medias y pudo enviar peticiones al objetivo. Se repetirá desde el principio.", "Relanzar", "retry")
+        } else {
+            ("Descartar tarea", "Se dará por fallida y se avisará al coordinador.", "Descartar", "discard")
+        };
+        let me = cx.entity();
+        confirm(title, text.into(), ok, window, cx, move |w, cx| {
+            let url = format!("/tasks/{}/{path}", enc(&id));
+            me.update(cx, |_, cx| {
+                call(w, cx, Method::POST, url, None, move |t: &mut Self, r, w, cx| {
+                    match r {
+                        Ok(_) => toast_ok(if retry { "Tarea relanzada" } else { "Tarea descartada" }, w, cx),
+                        Err(e) => toast_err(e.message, w, cx),
+                    }
+                    t.schedule(w, cx);
+                })
+            })
+        });
+    }
+}
+
 impl Render for RunsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = if self.loaded { "Sin runs todavía." } else { "Cargando…" };
@@ -110,11 +134,16 @@ impl Render for RunsPage {
                 action,
             ]
         }).collect();
-        let tasks = self.tasks.iter().map(|t| vec![
+        let tasks = self.tasks.iter().enumerate().map(|(i, t)| vec![
             mono(cut(&raw(t, "id"), 8)).into_any_element(),
             div().child(s(t, "worker_id")).into_any_element(),
             h_flex().child(status_pill(&raw(t, "status"))).into_any_element(),
             muted(s(t, "description")).into_any_element(),
+            h_flex().gap_2().when(raw(t, "status") == "interrupted", |d| {
+                let (a, b) = (raw(t, "id"), raw(t, "id"));
+                d.child(Button::new(("retry", i)).label("Relanzar").small().on_click(cx.listener(move |t, _, w, cx| t.decide(a.clone(), true, w, cx))))
+                    .child(Button::new(("discard", i)).label("Descartar").ghost().small().on_click(cx.listener(move |t, _, w, cx| t.decide(b.clone(), false, w, cx))))
+            }).into_any_element(),
         ]).collect();
         let body = v_flex()
             .gap_4()
@@ -127,7 +156,7 @@ impl Render for RunsPage {
             .when_some(self.error.clone(), |d, e| d.child(div().text_color(c(BAD)).child(e)))
             .child(table(&[("Run", -90.), ("Agente", 2.), ("Tipo", 1.), ("Estado", -130.), ("Uso", 1.5), ("Creado (UTC)", -140.), ("", -100.)], runs, empty))
             .child(heading("Tareas delegadas"))
-            .child(table(&[("Tarea", -90.), ("Worker", 1.5), ("Estado", -130.), ("Descripción", 4.)], tasks, "Sin tareas delegadas."));
+            .child(table(&[("Tarea", -90.), ("Worker", 1.5), ("Estado", -130.), ("Descripción", 4.), ("", -190.)], tasks, "Sin tareas delegadas."));
         page("runs", "Runs", "Trabajos en segundo plano. Se actualiza en vivo.", div(), body)
     }
 }

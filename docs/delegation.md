@@ -117,11 +117,11 @@ más antiguos.
 haber tocado ya un objetivo: no se repite solo. Su tarea pasa a `interrupted`, no bloquea a las demás, y el
 coordinador no puede relanzarla con `task_revise`. Decide el operador:
 
-- panel, Runs → Tareas delegadas: *Relanzar* o *Descartar*;
+- app, Runs → Tareas delegadas: *Relanzar* o *Descartar*;
 - API: `POST /api/tasks/:id/retry` (exige política activa) y `POST /api/tasks/:id/discard`;
 - CLI, con el gateway parado: `hivecyber tasks list --status interrupted`, `tasks retry <id>`, `tasks discard <id>`.
 
-Las dos decisiones se auditan. Al descartar desde el panel o la API se avisa al coordinador; desde la CLI no,
+Las dos decisiones se auditan. Al descartar desde la app o la API se avisa al coordinador; desde la CLI no,
 porque no hay ninguno en marcha.
 
 **Cola anterior.** Al abrirla por primera vez se importa la colección `jobs`: lo que no había empezado se

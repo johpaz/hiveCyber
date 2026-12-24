@@ -1,4 +1,4 @@
-//! Gestión desde el panel: hallazgos (revisión humana) y alta/baja de skills y
+//! Gestión desde la app: hallazgos (revisión humana) y alta/baja de skills y
 //! servidores MCP. Todo exige el token Bearer y queda en el audit chain.
 //!
 //! Reglas de seguridad:

@@ -187,7 +187,7 @@ impl ToolMiddleware {
             };
         }
 
-        // Evento para el panel: solo metadatos (nunca argumentos ni resultados).
+        // Evento para la app: solo metadatos (nunca argumentos ni resultados).
         crate::events::publish(serde_json::json!({
             "type": "tool",
             "tool": tool_name,

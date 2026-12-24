@@ -7,7 +7,7 @@ reléelo antes de cada sesión; este archivo solo resume cómo se trabajó con h
 - Hosts en alcance (exactos): `app.web.com`, `www.networksolutions.com`, `www.bluehost.com`, `www.hostgator.com`.
 - Todo lo demás es otro asset: no se toca.
 - `engagement-policy.json` es la política de este engagement. Antes de usarla, cambia el valor de
-  `X-Bugcrowd-Ninja` por tu usuario de Bugcrowd y cárgala desde el panel (Política → guardar borrador → activar).
+  `X-Bugcrowd-Ninja` por tu usuario de Bugcrowd y cárgala desde la app (Alcance → guardar borrador → activar).
 - El programa exige la cabecera `X-Request-Purpose: Research`: va en `required_headers` y la añaden las
   herramientas web y el navegador acotado, no el modelo.
 
@@ -29,4 +29,4 @@ reléelo antes de cada sesión; este archivo solo resume cómo se trabajó con h
 - Registro solo con un correo `@bugcrowdninja.com`. No interactuar con clientes ni cuentas reales.
 - Si algo se parece a un hallazgo previo, consulta primero la memoria de hallazgos (control de duplicados)
   y deja el reporte en borrador: lo revisa y lo envía una persona.
-- Operación del panel y del navegador acotado: `docs/panel.md`.
+- Operación del gateway y del navegador acotado: `docs/gateway.md`.

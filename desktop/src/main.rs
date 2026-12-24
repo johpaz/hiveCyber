@@ -1,5 +1,5 @@
 //! hiveCyber Desktop: cliente nativo (GPUI) de `hivecyber-gateway`.
-//! Igual que el panel web, no es fuente de autorización: el alcance, las
+//! No es fuente de autorización: el alcance, las
 //! aprobaciones y la auditoría los impone el gateway.
 
 mod api;

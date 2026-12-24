@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Operación local del gateway + panel de hiveCyber.
+# Operación local del gateway de hiveCyber (la interfaz es la app de escritorio: docs/desktop.md).
 #
-#   scripts/gateway.sh start             arranca el gateway (sirve el panel de panel/dist)
+#   scripts/gateway.sh start             arranca el gateway
 #   scripts/gateway.sh stop              lo para y limpia navegadores huérfanos del scoped-browser
 #   scripts/gateway.sh restart
 #   scripts/gateway.sh status            puerto, política activa, ventana, auditoría
-#   scripts/gateway.sh token             imprime el token de acceso al panel
-#   scripts/gateway.sh panel             instala dependencias y compila el panel
+#   scripts/gateway.sh token             imprime el token de acceso a la API
 #   scripts/gateway.sh register-browser  registra el MCP scoped-browser (con el gateway parado)
 #   scripts/gateway.sh logs
 #
@@ -21,7 +20,6 @@ PORT="${HIVECYBER_PORT:-18798}"
 export HIVECYBER_CONTEXT_BUDGET="${HIVECYBER_CONTEXT_BUDGET:-40000}"
 PIDFILE="$HIVECYBER_HOME/gateway.pid"
 LOG="$HIVECYBER_HOME/gateway.log"
-PANEL="$ROOT/panel/dist"
 
 bin() { # nombre -> ruta (release > debug)
   for p in "$ROOT/target/release/$1" "$ROOT/target/debug/$1"; do [ -x "$p" ] && { echo "$p"; return; }; done
@@ -40,12 +38,11 @@ case "$cmd" in
   start)
     running && { echo "ya está corriendo (pid $(cat "$PIDFILE"))"; exit 0; }
     if ss -ltn 2>/dev/null | grep -q ":$PORT "; then echo "el puerto $PORT está ocupado" >&2; exit 1; fi
-    [ -d "$PANEL" ] || { echo "panel sin compilar: ejecuta  scripts/gateway.sh panel" >&2; exit 1; }
     mkdir -p "$HIVECYBER_HOME"; chmod 700 "$HIVECYBER_HOME"
-    HIVECYBER_WORKER_BIN="$(bin hivecyber-worker)" nohup "$(bin hivecyber-gateway)" --port "$PORT" --panel-dir "$PANEL" \
+    HIVECYBER_WORKER_BIN="$(bin hivecyber-worker)" nohup "$(bin hivecyber-gateway)" --port "$PORT" \
       >"$LOG" 2>&1 &
     echo $! >"$PIDFILE"
-    for _ in $(seq 1 20); do sleep 0.5; curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$PORT/" && break; done
+    for _ in $(seq 1 20); do sleep 0.5; curl -sS -m 2 -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null && break; done
     running || { echo "no arrancó; revisa $LOG" >&2; exit 1; }
     echo "gateway en http://127.0.0.1:$PORT   (home: $HIVECYBER_HOME)"
     echo "token: $(token)"
@@ -73,7 +70,6 @@ print("unsafe_mode:", d.get("unsafe_mode"), "| cli_exec:", d.get("allow_cli_exec
     ;;
   token) token ;;
   logs) tail -n 60 -f "$LOG" ;;
-  panel) (cd "$ROOT/panel" && npm install && npm run build) ;;
   register-browser)
     running && { echo "para el gateway primero (scripts/gateway.sh stop): la CLI no debe abrir el mismo HIVECYBER_HOME" >&2; exit 1; }
     CH="$(chrome)"; [ -n "$CH" ] || { echo "no encuentro Chrome/Chromium; define BUN_CHROME_PATH" >&2; exit 1; }

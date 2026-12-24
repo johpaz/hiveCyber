@@ -249,7 +249,7 @@ impl JobExecutor for WorkerTaskExecutor {
                 };
 
                 // Un worker bloqueado por aprobación humana no puede hablar con el operador:
-                // lo publicamos en el bus para que el gateway lo muestre en el panel.
+                // lo publicamos en el bus para que el gateway lo muestre en la app.
                 if result.result["status"] == "blocked_pending_approval" {
                     crate::events::publish(serde_json::json!({
                         "type": "ApprovalRequired",

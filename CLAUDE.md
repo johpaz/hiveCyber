@@ -1,11 +1,11 @@
 # hiveCyber — notas para sesiones de Claude Code
 
-Harness Rust de agentes (Caelum + 8 workers) para bug bounty autorizado en Bugcrowd. Panel web en Rune (`panel/`) sobre `hivecyber-gateway`.
+Harness Rust de agentes (Caelum + 8 workers) para bug bounty autorizado en Bugcrowd. Interfaz: app de escritorio GPUI (`desktop/`, se instala con `scripts/install-desktop.sh`) sobre `hivecyber-gateway`; no hay UI web.
 
 ## Operar
-- `scripts/gateway.sh start|stop|restart|status|token|logs|panel|register-browser`. Estado persistente en `.hivecyber/gateway/` (ignorado por git). Usa `HIVECYBER_GATEWAY_HOME`; no heredar `HIVECYBER_HOME` del shell.
+- `scripts/gateway.sh start|stop|restart|status|token|logs|register-browser`. Estado persistente en `.hivecyber/gateway/` (ignorado por git). Usa `HIVECYBER_GATEWAY_HOME`; no heredar `HIVECYBER_HOME` del shell.
 - No ejecutes la CLI contra el mismo home mientras el gateway esté activo (HiveDb sin locking entre procesos).
-- Proveedor `hiveagents` → `http://127.0.0.1:3002/v1` (5 modelos cyber). La clave se guarda con `scripts/set-provider-key.sh hiveagents` desde el portapapeles o desde el panel; nunca por el chat.
+- Proveedor `hiveagents` → `http://127.0.0.1:3002/v1` (5 modelos cyber). La clave se guarda con `scripts/set-provider-key.sh hiveagents` desde el portapapeles o desde la app; nunca por el chat.
 - Tests: `cargo test --workspace`.
 
 ## Reglas con programas de bug bounty
@@ -17,4 +17,4 @@ Harness Rust de agentes (Caelum + 8 workers) para bug bounty autorizado en Bugcr
 - Cookies/tokens en `sessions/` (0600), nunca en el chat ni en commits.
 
 ## Pendiente
-Probar en un navegador real el panel (Runs, Hallazgos, Evidencia, Sistema) y la extensión `tools/browser-capture`, aplicar skills/MCP sin reiniciar el gateway, aprobaciones por `run_id`, probar cybertiel-35b con herramientas en Juice Shop, empujar `feat/artex-control` y abrir PR.
+Probar con datos reales la app (Runs, Hallazgos, Evidencia) y en un navegador real la extensión `tools/browser-capture`, aplicar skills/MCP sin reiniciar el gateway, aprobaciones por `run_id`, probar cybertiel-35b con herramientas en Juice Shop, empujar `feat/artex-control` y abrir PR.

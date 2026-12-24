@@ -1,4 +1,4 @@
-//! hivecyber-gateway — local HTTP/WS control plane for the Rune panel.
+//! hivecyber-gateway — local HTTP/WS control plane for the desktop app (`desktop/`).
 //!
 //! Binds 127.0.0.1 by default. One operator, bearer-token auth (token printed
 //! once at startup and stored 0600 in `$HIVECYBER_HOME/gateway.token`).
@@ -24,10 +24,9 @@ use clap::Parser;
 use hivecyber_core::{bootstrap, Config, HiveDb};
 use state::{build_runtime, AppState, StartupFlags};
 use tokio::sync::{Mutex, RwLock};
-use tower_http::services::{ServeDir, ServeFile};
 
 #[derive(Parser)]
-#[command(name = "hivecyber-gateway", version, about = "Gateway HTTP/WS para el panel web de hiveCyber")]
+#[command(name = "hivecyber-gateway", version, about = "Gateway HTTP/WS local de hiveCyber (lo usa la app de escritorio)")]
 struct Args {
     #[arg(long)]
     host: Option<String>,
@@ -46,9 +45,6 @@ struct Args {
     unsafe_mode: bool,
     #[arg(long)]
     allow_cli_exec: bool,
-    /// Directorio con el build estático del panel (panel/dist).
-    #[arg(long)]
-    panel_dir: Option<PathBuf>,
 }
 
 async fn auth(State(s): State<state::Shared>, req: Request, next: Next) -> Result<Response, StatusCode> {
@@ -194,13 +190,9 @@ async fn main() -> anyhow::Result<()> {
         .route_layer(middleware::from_fn_with_state(shared.clone(), auth));
 
     // The WS route authenticates with a one-shot ticket instead of a header.
-    let mut app = Router::new()
+    let app = Router::new()
         .nest("/api", api.route("/chat/:agent_id", get(chat::chat_ws)))
         .with_state(shared.clone());
-
-    if let Some(dir) = &args.panel_dir {
-        app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(dir.join("index.html"))));
-    }
 
     let addr = format!("{host}:{port}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;

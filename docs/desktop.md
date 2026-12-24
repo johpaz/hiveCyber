@@ -1,6 +1,6 @@
 # App de escritorio (GPUI)
 
-Interfaz nativa en Rust del gateway: las mismas 11 secciones que el panel web. Vive en `desktop/`, con su propio workspace para que `cargo test --workspace` no compile GPUI.
+La interfaz de hiveCyber: 11 secciones nativas en Rust sobre el gateway ([gateway.md](gateway.md)). Vive en `desktop/`, con su propio workspace para que `cargo test --workspace` no compile GPUI.
 
 ```bash
 scripts/install-desktop.sh            # compila e instala para tu usuario

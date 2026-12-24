@@ -270,7 +270,7 @@ pub async fn set_default_provider(State(s): State<Shared>, Json(b): Json<Default
 // ---- live activity (feeds the 3D hive view) --------------------------------------
 
 /// Snapshot of what the agents are doing right now: per-agent working state,
-/// recent delegated tasks and recent tool traces. The panel polls this.
+/// recent delegated tasks and recent tool traces. The desktop app polls this.
 pub async fn activity(State(s): State<Shared>) -> ApiResult {
     use hivecyber_core::store::collections::{COL_TASKS, COL_TRACES};
     let sort_desc = |v: &mut Vec<Value>, key: &str| {

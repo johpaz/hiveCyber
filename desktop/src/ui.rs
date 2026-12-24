@@ -1,4 +1,4 @@
-//! Tema (la paleta del panel web) y piezas visuales compartidas.
+//! Tema y piezas visuales compartidas.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputState, TextareaState};

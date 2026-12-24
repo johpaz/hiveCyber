@@ -25,7 +25,7 @@ pub struct ChatQ {
     pub ticket: String,
     pub thread: Option<String>,
     /// Resume: rebuild prior history from COL_MESSAGES for the first turn.
-    /// `true`/`1` (el panel envía cualquiera de los dos).
+    /// `true`/`1` (se acepta cualquiera de los dos).
     pub rehydrate: Option<String>,
 }
 
