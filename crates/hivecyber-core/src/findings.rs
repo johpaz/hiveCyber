@@ -223,7 +223,7 @@ pub async fn ingest(
     }
     let (program, threshold) = match policy {
         Some(p) => {
-            let out = p.target_allowed(&input.host);
+            let out = p.host_in_scope(&input.host);
             if out.excluded || out.rule.is_none() {
                 return Err(anyhow!(
                     "el host '{}' está fuera del scope del programa '{}': no se registra el hallazgo",

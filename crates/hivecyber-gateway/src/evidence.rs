@@ -139,7 +139,10 @@ pub async fn ingest_traffic(State(s): State<Shared>, Json(b): Json<IngestBody>) 
         let allowed = reqwest::Url::parse(&e.url)
             .ok()
             .filter(|u| matches!(u.scheme(), "http" | "https"))
-            .and_then(|u| u.host_str().map(|h| (h.to_string(), u.path().to_string())))
+            .and_then(|u| {
+                let port = u.port_or_known_default()?;
+                u.host_str().map(|h| (format!("{h}:{port}"), u.path().to_string()))
+            })
             .is_some_and(|(host, path)| policy.request_allowed(&host, &path, &e.method.to_ascii_uppercase()).is_ok());
         if !allowed {
             dropped += 1;

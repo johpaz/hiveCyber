@@ -14,6 +14,7 @@ scripts/gateway.sh start      # o el botón «Arrancar gateway» de la app
 
 ## Controles de alcance
 - `unsafe_mode` / `allow_cli_exec` / `require_policy` solo se fijan por flags de arranque; la API los expone en solo lectura.
+- El host de una regla puede llevar puerto (`127.0.0.1:3000`): entonces solo se admite ese puerto, y un destino sin puerto se rechaza. Sin puerto en la regla valen todos.
 - El alcance cambia únicamente vía `EngagementPolicy` versionada: `PUT /api/engagement-policy` crea un **borrador**;
   `POST /api/engagement-policy/:v/activate` lo activa (auditado, falla cerrado) y reconstruye SecurityContext + dispatch loop.
 - Relajar controles (levantar una prohibición o quitar una aprobación humana) exige justificación (validado en servidor).

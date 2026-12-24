@@ -38,12 +38,19 @@ async function policy(force = false): Promise<Policy | null> {
 }
 
 const hostOf = (u: string) => { try { return new URL(u).hostname.toLowerCase(); } catch { return ""; } };
-const matches = (host: string, rule: string) => { const r = rule.toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, ""); return host === r || host.endsWith("." + r); };
+const matches = (host: string, rule: string) => { const r = rule.toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/^([^:]+):.*$/, "$1"); return host === r || host.endsWith("." + r); };
+// Una regla `host:puerto` solo admite ese puerto (igual que EngagementPolicy en el gateway).
+const portOk = (url: string, rule: string) => {
+  const m = rule.replace(/^https?:\/\//i, "").replace(/\/.*$/, "").match(/^[^:]+:(.*)$/);
+  if (!m) return true;
+  const u = new URL(url);
+  return (u.port || (u.protocol === "https:" ? "443" : "80")) === m[1];
+};
 function ruleFor(p: Policy, url: string): Rule | null {
   const h = hostOf(url);
   if (!h) return null;
   if ((p.excluded ?? []).some((e) => matches(h, e))) return null;
-  return p.targets.find((t) => matches(h, t.host) && (!t.methods?.length || t.methods.some((m) => ["GET", "HEAD"].includes(m.toUpperCase())))) ?? null;
+  return p.targets.find((t) => matches(h, t.host) && portOk(url, t.host) && (!t.methods?.length || t.methods.some((m) => ["GET", "HEAD"].includes(m.toUpperCase())))) ?? null;
 }
 
 // ---- estado del navegador ----

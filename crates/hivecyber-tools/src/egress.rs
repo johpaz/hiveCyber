@@ -77,7 +77,12 @@ pub fn plan_from_policy(policy: &EngagementPolicy) -> EgressPlan {
         if t.host.eq_ignore_ascii_case("localhost") {
             continue;
         }
-        plan.add_destination(&t.host);
+        // El cortafuegos filtra por IP: el puerto de `host:puerto` lo exige la política.
+        if t.host.contains('/') {
+            plan.add_destination(&t.host);
+        } else {
+            plan.add_destination(&crate::engagement::normalize_host(&t.host));
+        }
     }
     plan
 }

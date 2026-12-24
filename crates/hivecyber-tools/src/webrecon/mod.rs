@@ -133,12 +133,12 @@ fn build_subfinder(p: &Value, rps: f64) -> Result<Built> {
 fn build_httpx(p: &Value, rps: f64) -> Result<Built> {
     let raw = safe_token("target", str_param(p, "target")?)?;
     // host pelado o URL completa
-    let (arg, host) = if raw.contains("://") {
-        let (u, h) = url_param(p, "target")?;
-        (u, h)
+    let (arg, scope) = if raw.contains("://") {
+        let (u, _) = url_param(p, "target")?;
+        (u.clone(), Scope::Url(u))
     } else {
         let d = domain_param(p, "target")?;
-        (d.clone(), d)
+        (d.clone(), Scope::Host(d))
     };
     Ok(Built {
         argv: ["-u", &arg, "-silent", "-json", "-sc", "-title", "-td", "-nc", "-timeout", "10", "-retries", "1", "-rl"]
@@ -146,7 +146,7 @@ fn build_httpx(p: &Value, rps: f64) -> Result<Built> {
             .map(|s| s.to_string())
             .chain(std::iter::once(rate_str(rps)))
             .collect(),
-        scope: Scope::Host(host),
+        scope,
         jsonl: true,
         local_files: false,
     })
@@ -308,7 +308,8 @@ impl Tool for WebReconTool {
         let probe_host = match (self.build)(&params, DEFAULT_RPS) {
             Ok(b) => match &b.scope {
                 Scope::Host(h) => Some(h.clone()),
-                Scope::Url(u) => reqwest::Url::parse(u).ok().and_then(|x| x.host_str().map(String::from)),
+                // La URL entera: el puerto también forma parte del alcance.
+                Scope::Url(u) => Some(u.clone()),
                 Scope::None => None,
             },
             Err(e) => return Ok(json!({"error": "invalid_params", "message": e.to_string()})),

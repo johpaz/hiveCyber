@@ -216,7 +216,20 @@ impl EngagementPolicy {
         self.target_allowed(target).rule.and_then(|r| r.rate_limit_rps)
     }
 
+    /// Regla que admite `raw_target`. Si la regla fija un puerto (`127.0.0.1:3000`)
+    /// el destino debe llevar ese mismo puerto (explícito o el del esquema): un host
+    /// sin puerto no basta, porque la tool podría tocar cualquiera.
     pub fn target_allowed(&self, raw_target: &str) -> MatchOutcome<'_> {
+        self.match_target(raw_target, true)
+    }
+
+    /// Como `target_allowed` pero solo por host: para registrar un hallazgo, que
+    /// guarda el host sin puerto. NO autoriza tráfico.
+    pub fn host_in_scope(&self, raw_target: &str) -> MatchOutcome<'_> {
+        self.match_target(raw_target, false)
+    }
+
+    fn match_target(&self, raw_target: &str, enforce_port: bool) -> MatchOutcome<'_> {
         let norm = normalize_host(raw_target);
         if norm.is_empty() {
             return MatchOutcome {
@@ -230,7 +243,15 @@ impl EngagementPolicy {
             .iter()
             .any(|pattern| host_matches_pattern(&norm, pattern));
 
-        let rule = self.targets.iter().find(|t| host_matches_rule(&norm, &t.host));
+        let rule = self.targets.iter().find(|t| {
+            host_matches_rule(&norm, &t.host)
+                && (!enforce_port
+                    || match port_spec(&t.host) {
+                        PortSpec::Any => true,
+                        PortSpec::Only(p) => target_port(raw_target) == Some(p),
+                        PortSpec::Invalid => false,
+                    })
+        });
 
         MatchOutcome { rule, excluded }
     }
@@ -275,6 +296,50 @@ impl EngagementPolicy {
 
     pub fn requires_approval(&self, activity: &ApprovalCategory) -> bool {
         self.require_human_approval.iter().any(|a| a == activity)
+    }
+}
+
+/// Puerto que fija una regla de host.
+#[derive(Debug, PartialEq)]
+enum PortSpec {
+    Any,
+    Only(u16),
+    /// `host:algo` que no es un puerto: la regla no admite nada.
+    Invalid,
+}
+
+/// Parte `host[:puerto]` de una URL o destino suelto, sin esquema, usuario ni ruta.
+fn authority(raw: &str) -> &str {
+    let s = raw.trim();
+    let s = s.split_once("://").map_or(s, |(_, r)| r);
+    let s = s.split(['/', '?', '#']).next().unwrap_or(s);
+    s.rsplit_once('@').map_or(s, |(_, h)| h)
+}
+
+fn port_spec(host: &str) -> PortSpec {
+    let a = authority(host);
+    let port = match a.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').and_then(|(_, r)| r.strip_prefix(':')),
+        // Más de un ':' sin corchetes es un IPv6 literal, sin puerto.
+        None if a.matches(':').count() == 1 => a.split_once(':').map(|(_, p)| p),
+        None => None,
+    };
+    match port {
+        None => PortSpec::Any,
+        Some(p) => p.parse().map_or(PortSpec::Invalid, PortSpec::Only),
+    }
+}
+
+/// Puerto al que irá una petición a `raw`: el explícito o el del esquema http(s).
+fn target_port(raw: &str) -> Option<u16> {
+    if let Ok(u) = reqwest::Url::parse(raw.trim()) {
+        if matches!(u.scheme(), "http" | "https") {
+            return u.port_or_known_default();
+        }
+    }
+    match port_spec(raw) {
+        PortSpec::Only(p) => Some(p),
+        _ => None,
     }
 }
 
@@ -572,6 +637,38 @@ mod tests {
         let policy = EngagementPolicy::from_allowlist_hosts(&["example.com".into()]);
         assert!(policy.target_allowed("example.com").rule.is_some());
         assert!(policy.target_allowed("https://example.com/path").rule.is_some());
+    }
+
+    #[test]
+    fn port_in_rule_is_enforced() {
+        let p = EngagementPolicy::from_allowlist_hosts(&["127.0.0.1:3000".into()]);
+        for ok in ["127.0.0.1:3000", "http://127.0.0.1:3000/ftp?x=1", "http://2130706433:3000/"] {
+            assert!(p.target_allowed(ok).rule.is_some(), "{ok}");
+        }
+        for bad in [
+            "127.0.0.1", "127.0.0.1:5440", "http://127.0.0.1/", "http://127.0.0.1:18798/api",
+            "https://127.0.0.1/", "http://u:3000@127.0.0.1:5440/", "http://127.0.0.1:5440/?a=127.0.0.1:3000",
+            "localhost:3000",
+        ] {
+            assert!(p.target_allowed(bad).rule.is_none(), "{bad}");
+        }
+        // Un hallazgo se registra por host, sin puerto.
+        assert!(p.host_in_scope("127.0.0.1").rule.is_some());
+        assert!(p.host_in_scope("10.0.0.1").rule.is_none());
+    }
+
+    #[test]
+    fn port_rule_uses_scheme_default_and_invalid_port_matches_nothing() {
+        let p = EngagementPolicy::from_allowlist_hosts(&["example.com:443".into()]);
+        assert!(p.target_allowed("https://example.com/a").rule.is_some());
+        assert!(p.target_allowed("https://api.example.com/a").rule.is_some());
+        assert!(p.target_allowed("http://example.com/a").rule.is_none());
+        let p = EngagementPolicy::from_allowlist_hosts(&["example.com:99999".into()]);
+        assert!(p.target_allowed("https://example.com:99999").rule.is_none());
+        assert!(p.target_allowed("https://example.com").rule.is_none());
+        // Sin puerto en la regla: cualquier puerto, como antes.
+        let p = EngagementPolicy::from_allowlist_hosts(&["example.com".into()]);
+        assert!(p.target_allowed("https://example.com:8443").rule.is_some());
     }
 
     #[test]

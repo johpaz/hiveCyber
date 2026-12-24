@@ -219,7 +219,12 @@ impl SecurityContext {
         let host = parsed
             .host_str()
             .ok_or_else(|| format!("URL sin host: {}", url))?;
-        let rule = policy.request_allowed(host, parsed.path(), method)?;
+        // Con puerto: una regla `host:puerto` solo admite ese puerto.
+        let target = match parsed.port_or_known_default() {
+            Some(p) => format!("{host}:{p}"),
+            None => host.to_string(),
+        };
+        let rule = policy.request_allowed(&target, parsed.path(), method)?;
         if !policy.is_within_window(chrono::Utc::now()) {
             return Err(format!(
                 "fuera de la ventana horaria autorizada del programa '{}'",
