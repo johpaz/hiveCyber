@@ -317,3 +317,42 @@ async fn server_without_streaming_still_works() {
     }
     assert_eq!(streams, [json!(true), json!(false), json!(false)]);
 }
+
+/// Pico de peticiones simultáneas que recibe un servidor cuando tres agentes llaman a la vez.
+async fn peak_concurrency(id: &str) -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (now, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (n, p) = (now.clone(), peak.clone());
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let (n, p) = (n.clone(), p.clone());
+            tokio::spawn(async move {
+                p.fetch_max(n.fetch_add(1, SeqCst) + 1, SeqCst);
+                let mut tmp = [0u8; 16384];
+                let _ = s.read(&mut tmp).await;
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                let body = sse(&[delta(json!({"content":"ok"}), Some("stop"))], true);
+                let out = format!("HTTP/1.1 200 X\r\ncontent-type: {SSE}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                n.fetch_sub(1, SeqCst);
+                let _ = s.write_all(out.as_bytes()).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+    let req = request(vec![user("hola")]);
+    // Cada agente crea su propio cliente: el turno se comparte por servidor.
+    let (a, b, c) = tokio::join!(call(id, url.clone(), &req), call(id, url.clone(), &req), call(id, url, &req));
+    for r in [a, b, c] {
+        assert_eq!(r.unwrap().content_text().unwrap(), "ok");
+    }
+    peak.load(SeqCst)
+}
+
+#[tokio::test]
+async fn hiveagents_requests_take_turns_and_others_do_not() {
+    assert_eq!(peak_concurrency("hiveagents").await, 1);
+    assert_eq!(peak_concurrency("groq").await, 3);
+}

@@ -7,7 +7,9 @@
 //! (que sabe corregirla) en vez de tumbar el run.
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
@@ -30,6 +32,26 @@ pub struct SdkProvider {
     inner: std::result::Result<NativeProvider, String>,
     /// El servidor ignoró `stream: true` y contestó JSON: no se le vuelve a pedir streaming.
     no_stream: AtomicBool,
+    /// Turnos compartidos por todos los agentes que usan el mismo servidor.
+    turns: Option<Arc<tokio::sync::Semaphore>>,
+}
+
+/// `hiveagents` (llm-api) arranca llama-server con un solo hueco: varios agentes a la vez
+/// agotan el tiempo de espera unos a otros. Se atiende de una en una, salvo que se indique
+/// `HIVECYBER_HIVEAGENTS_PARALLEL`. El resto de proveedores no se limita.
+fn server_turns(id: &str, base_url: &str) -> Option<Arc<tokio::sync::Semaphore>> {
+    if id != "hiveagents" {
+        return None;
+    }
+    static TURNS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>> = OnceLock::new();
+    let slots = std::env::var("HIVECYBER_HIVEAGENTS_PARALLEL")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, 64);
+    let mut map = TURNS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let key = versioned(base_url, "v1");
+    Some(map.entry(key).or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(slots))).clone())
 }
 
 impl SdkProvider {
@@ -40,6 +62,7 @@ impl SdkProvider {
             model: model.to_string(),
             inner: NativeProvider::from_json(&config.to_string()).map_err(|e| e.to_string()),
             no_stream: AtomicBool::new(false),
+            turns: server_turns(id, base_url),
         }
     }
 }
@@ -296,6 +319,11 @@ impl LlmProvider for SdkProvider {
             .inner
             .as_ref()
             .map_err(|e| anyhow!("proveedor '{}' mal configurado: {e}", self.id))?;
+        // Antes de abrir la petición: el tiempo en cola no cuenta para su límite.
+        let _turn = match &self.turns {
+            Some(turns) => Some(turns.acquire().await?),
+            None => None,
+        };
         let request = to_sdk_request(&self.model, req);
         let mut streaming = !self.no_stream.load(Ordering::Relaxed);
         let mut stream = provider.start(request.clone(), streaming);

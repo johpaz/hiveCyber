@@ -195,7 +195,9 @@ impl JobExecutor for WorkerTaskExecutor {
         let mut evidence: Vec<String> = Vec::new();
         let mut tool_call_count = 0u32;
 
-        for _iteration in 0..max_iter {
+        let mut finished = false;
+        for iteration in 0..max_iter {
+            messages.extend(crate::agent::wrapup::step_notice(iteration, max_iter));
             let req = hivecyber_providers::CallRequest {
                 system: Some(system_prompt.to_string()),
                 messages: messages.clone(),
@@ -213,6 +215,7 @@ impl JobExecutor for WorkerTaskExecutor {
                     role: "assistant".into(),
                     content: response.to_content(),
                 });
+                finished = true;
                 break;
             }
 
@@ -292,6 +295,14 @@ impl JobExecutor for WorkerTaskExecutor {
                     },
                 });
                 tool_call_count += 1;
+            }
+        }
+
+        // Sin pasos: un último turno solo de texto, para no entregar vacío.
+        if !finished {
+            match crate::agent::wrapup::final_report(client.as_ref(), &system_prompt, &messages, &active_tools).await {
+                Ok((text, _)) => delivery_text = text,
+                Err(e) => tracing::warn!("{worker_id}: informe final no disponible: {e}"),
             }
         }
 

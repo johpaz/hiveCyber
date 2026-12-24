@@ -41,6 +41,9 @@ async fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     let body = format!("a{}", "ñ".repeat(40_000));
                     format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
                 }
+                // Anuncia más bytes de los que envía, como el listado `/ftp/` de Juice Shop.
+                "/app/corto" => "HTTP/1.1 200 OK\r\ncontent-length: 500\r\nconnection: close\r\n\r\nlisting directory /ftp/ legal.md".to_string(),
+                "/app/nada" => "HTTP/1.1 200 OK\r\ncontent-length: 500\r\nconnection: close\r\n\r\n".to_string(),
                 _ => "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok".to_string(),
             };
             let _ = s.write_all(reply.as_bytes()).await;
@@ -83,4 +86,17 @@ async fn long_page_with_accents_is_cut_without_panicking() {
     let r = reg.get("web_fetch").unwrap()
         .execute(serde_json::json!({"url": format!("{base}/app/largo")})).await.unwrap();
     assert!(r["content"].as_str().unwrap().ends_with("...(truncated)"));
+}
+
+#[tokio::test]
+async fn truncated_response_keeps_what_was_received() {
+    let (base, _) = server().await;
+    let reg = ToolRegistry::create_with_security(Arc::new(security(&["/**"])));
+    let fetch = reg.get("web_fetch").unwrap();
+    let r = fetch.execute(serde_json::json!({"url": format!("{base}/app/corto")})).await.unwrap();
+    assert_eq!(r["content"], "listing directory /ftp/ legal.md");
+    assert!(r["warning"].is_string(), "debe avisar de que está incompleta: {r}");
+    let ok = fetch.execute(serde_json::json!({"url": format!("{base}/otra")})).await.unwrap();
+    assert!(ok.get("warning").is_none());
+    assert!(fetch.execute(serde_json::json!({"url": format!("{base}/app/nada")})).await.is_err());
 }

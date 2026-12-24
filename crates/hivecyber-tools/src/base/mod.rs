@@ -529,7 +529,7 @@ impl Tool for WebFetch {
         }
         let resp = req.send().await?;
         let status = resp.status();
-        let text = resp.text().await?;
+        let (text, incomplete) = read_body(resp).await?;
         let content_length = text.len();
 
         let content = if format == "html" {
@@ -540,13 +540,43 @@ impl Tool for WebFetch {
 
         let truncated = cap_str(content, 50_000, "...(truncated)");
 
-        Ok(json!({
+        let mut out = json!({
             "url": url,
             "status": status.as_u16(),
             "content": truncated,
             "content_length": content_length,
-        }))
+        });
+        if incomplete {
+            out["warning"] = json!("el servidor cortó la respuesta antes de lo anunciado: el contenido puede estar incompleto");
+        }
+        Ok(out)
     }
+}
+
+/// Cuerpo como texto. Si la conexión se corta (p. ej. un `Content-Length` mayor que lo enviado)
+/// se conserva lo recibido y se marca como incompleto; sin ningún byte sigue siendo un error.
+async fn read_body(mut resp: reqwest::Response) -> Result<(String, bool)> {
+    let latin1 = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_lowercase)
+        .is_some_and(|v| v.contains("iso-8859-1") || v.contains("windows-1252"));
+    let mut body = Vec::new();
+    let incomplete = loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(None) => break false,
+            Err(_) if !body.is_empty() => break true,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let text = if latin1 {
+        body.iter().map(|b| *b as char).collect()
+    } else {
+        String::from_utf8_lossy(&body).into_owned()
+    };
+    Ok((text, incomplete))
 }
 
 pub struct WebHead {
@@ -639,9 +669,24 @@ impl Tool for WebHead {
 }
 
 fn strip_html(html: &str) -> String {
+    // El CSS embebido no aporta nada y se come el recorte que ve el modelo.
+    let lower = html.to_ascii_lowercase(); // conserva los índices de byte
+    let mut visible = String::with_capacity(html.len());
+    let mut pos = 0;
+    while let Some(start) = lower[pos..].find("<style").map(|i| pos + i) {
+        visible.push_str(&html[pos..start]);
+        // Sin cierre no se recorta: mejor de más que perder contenido.
+        let Some(end) = lower[start..].find("</style>") else {
+            pos = start;
+            break;
+        };
+        pos = start + end + "</style>".len();
+    }
+    visible.push_str(&html[pos..]);
+
     let mut result = String::new();
     let mut in_tag = false;
-    for ch in html.chars() {
+    for ch in visible.chars() {
         if ch == '<' {
             in_tag = true;
         } else if ch == '>' {
@@ -1133,6 +1178,13 @@ mod numeric_token_tests {
             )),
             ..Default::default()
         }))
+    }
+
+    #[test]
+    fn strip_html_drops_css_but_keeps_text() {
+        let html = "<p>año</p><STYLE type=x>a{b:c}</STYLE><b>legal.md</b> <style>x{}</style>fin";
+        assert_eq!(super::strip_html(html), "añolegal.md fin");
+        assert_eq!(super::strip_html("a<style>b{} c"), "ab{} c");
     }
 
     #[tokio::test]

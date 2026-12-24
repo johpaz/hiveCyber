@@ -18,5 +18,6 @@ pub mod routing_context;
 pub mod compaction;
 pub mod models_catalog;
 pub mod untrusted;
+pub mod wrapup;
 
 pub use loop_runner::AgentLoop;

@@ -437,6 +437,8 @@ async fn run_loop(
     };
 
     for iteration in 0..max_iter {
+        messages.extend(crate::agent::wrapup::step_notice(iteration, max_iter));
+
         // Compact the in-memory working set if it has grown past the budget.
         // Only the working set is touched — COL_MESSAGES stays the full,
         // append-only record (used for audit and resume).
@@ -659,10 +661,54 @@ async fn run_loop(
         }
     }
 
-    let _ = tx
-        .send(StreamChunk::Agent {
-            text: "[max iterations reached]".into(),
-        })
+    // Sin pasos: un último turno solo de texto para que lo hecho no se pierda.
+    crate::agent::compaction::maybe_compact(&client, &mut messages, context_budget).await;
+    let final_text = match crate::agent::wrapup::final_report(client.as_ref(), &system_prompt, &messages, &tool_defs).await {
+        Ok((text, response)) => {
+            total_tokens += response.input_tokens + response.output_tokens;
+            let _ = tx
+                .send(StreamChunk::Usage {
+                    input_tokens: response.input_tokens,
+                    output_tokens: response.output_tokens,
+                })
+                .await;
+            if let Some(rid) = &run_id {
+                let _ = crate::agent::run_store::checkpoint_run(
+                    &db,
+                    rid,
+                    max_iter,
+                    total_tokens,
+                    serde_json::json!({ "thread_id": opts.thread_id, "turn": max_iter }),
+                )
+                .await;
+            }
+            text
+        }
+        Err(e) => {
+            tracing::warn!("informe final no disponible: {e}");
+            String::new()
+        }
+    };
+    let final_text = if final_text.is_empty() {
+        format!("[sistema] Se agotaron los {max_iter} pasos y el modelo no entregó un informe final.")
+    } else {
+        format!("{final_text}\n\n[sistema] Se agotaron los {max_iter} pasos: el trabajo puede estar incompleto.")
+    };
+    let _ = tx.send(StreamChunk::Agent { text: final_text.clone() }).await;
+    let _ = db
+        .insert(
+            crate::store::collections::COL_MESSAGES,
+            &uuid::Uuid::new_v4().to_string(),
+            serde_json::to_value(&crate::store::collections::MessageDoc {
+                id: uuid::Uuid::new_v4().to_string(),
+                thread_id: opts.thread_id.clone(),
+                role: "assistant".into(),
+                content: serde_json::Value::String(final_text),
+                tool_calls: None,
+                tool_call_id: None,
+                created_at: chrono::Utc::now().to_rfc3339(),
+            })?,
+        )
         .await;
 
     Ok(())
