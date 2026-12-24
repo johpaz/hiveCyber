@@ -198,17 +198,13 @@ pub async fn start_run(State(s): State<Shared>, Json(b): Json<StartRunBody>) -> 
     };
     let _ = audit::append_audit(&s.db, "run_start", &agent_id, "gateway", &thread, &s.flags.operator_id).await;
     let (db, config) = ((*s.db).clone(), s.config.clone());
-    let st = s.clone();
-    let th = thread.clone();
-    let h = tokio::spawn(async move {
+    tokio::spawn(async move {
         let runner = hivecyber_core::agent::AgentLoop::new(db, config);
         if let Ok(mut rx) = runner.run(opts).await {
             // Los bloqueos por aprobación se ven en el chat de este thread (Reanudar) o en eventos.
             while rx.recv().await.is_some() {}
         }
-        st.running.lock().unwrap().remove(&th);
     });
-    s.running.lock().unwrap().insert(thread.clone(), h.abort_handle());
     Ok(Json(json!({ "thread_id": thread, "agent_id": agent_id })))
 }
 
@@ -217,9 +213,6 @@ pub async fn cancel_run(State(s): State<Shared>, Path(id): Path<String>) -> ApiR
         return Err(err(StatusCode::NOT_FOUND, format!("run '{id}' not found")));
     };
     let thread = run["thread_id"].as_str().unwrap_or("").to_string();
-    if let Some(h) = s.running.lock().unwrap().remove(&thread) {
-        h.abort();
-    }
     hivecyber_core::agent::run_store::cancel_run(&s.db, &id)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -268,6 +261,24 @@ pub async fn list_tasks(State(s): State<Shared>) -> ApiResult {
         "progress": t["progress"], "updated_at": t["updated_at"],
     })).collect();
     Ok(Json(json!(v)))
+}
+
+/// Tarea interrumpida: el operador la repite. Exige política activa, como lanzar un run.
+pub async fn retry_task(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    let rt = s.runtime().await;
+    if rt.security.engagement_policy.is_none() {
+        return Err(err(StatusCode::CONFLICT, "no hay EngagementPolicy activa"));
+    }
+    let job = rt.dispatch.queue().retry_interrupted(&id).await.map_err(|e| err(StatusCode::CONFLICT, e))?;
+    let _ = audit::append_audit(&s.db, "task_retry", &id, "gateway", &job, &s.flags.operator_id).await;
+    Ok(Json(json!({ "ok": true, "job_id": job })))
+}
+
+/// Tarea interrumpida: el operador la da por fallida y se avisa al coordinador.
+pub async fn discard_task(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    s.runtime().await.dispatch.queue().discard_interrupted(&id).await.map_err(|e| err(StatusCode::CONFLICT, e))?;
+    let _ = audit::append_audit(&s.db, "task_discard", &id, "gateway", &id, &s.flags.operator_id).await;
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// Detalle con la entrega (evidencia + checks de aceptación) del worker.

@@ -58,9 +58,10 @@ Perfil opcional `session: "<nombre>"`: la cookie se lee de `$HIVECYBER_HOME/sess
 (`{"hosts":[...],"cookie":"..."}`, permisos 0600), solo se envía a hosts listados que además estén en alcance, y nunca se registra.
 
 ## Runs, eventos, hallazgos, evidencia (rama `feat/artex-control`)
-- `POST /api/runs` lanza un run en segundo plano (misma política que el chat; sin política activa devuelve 409); `POST /api/runs/:id/cancel` lo aborta
+- `POST /api/runs` lanza un run en segundo plano (misma política que el chat; sin política activa devuelve 409); `POST /api/runs/:id/cancel` lo aborta, con la
+  herramienta que tuviera en curso; vale también para los turnos del chat
   (los jobs de workers ya despachados pueden terminar su tarea actual). `GET /api/events` es un SSE con **solo metadatos** (runs, tools, aprobaciones sin argumentos).
-- `GET /api/tasks[/:id]` expone tareas delegadas y su entrega (la evidencia puede ser sensible: solo con Bearer).
+- `GET /api/tasks[/:id]` expone tareas delegadas y su entrega (la evidencia puede ser sensible: solo con Bearer). Las que quedan en `interrupted` se deciden con `POST /api/tasks/:id/retry` o `/discard` (ver `delegation.md`).
 - `/api/findings`: lista, detalle, `POST …/review` (misma `human_review` que la CLI) y `GET …/report` (borrador Markdown local; nunca se envía).
 - `/api/skills` y `/api/mcp` (POST/DELETE): solo skills gestionadas; un MCP nace desactivado y uno `stdio` exige arrancar el gateway con `--allow-cli-exec`.
   Los cambios se aplican al reiniciar el gateway.

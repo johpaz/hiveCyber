@@ -49,7 +49,7 @@ impl hivecyber_tools::delegation::TaskDelegateBackend for TaskDelegateBackend {
 
         let job_id = self
             .queue
-            .enqueue(&lane, "worker_task", payload, None)
+            .enqueue(&lane, "worker_task", payload)
             .await?;
 
         let mut task_val = self
@@ -112,6 +112,9 @@ impl hivecyber_tools::delegation::TaskDelegateBackend for TaskDelegateBackend {
             .get(COL_TASKS, task_id)
             .await
             .ok_or_else(|| anyhow::anyhow!("task not found: {}", task_id))?;
+        if task["status"] == crate::harness::durable_queue::TASK_INTERRUPTED {
+            anyhow::bail!("la tarea se interrumpió y pudo tocar el objetivo: la relanza o descarta el operador, no tú");
+        }
 
         let worker_id = task
             .get("worker_id")
@@ -161,7 +164,7 @@ impl hivecyber_tools::delegation::TaskDelegateBackend for TaskDelegateBackend {
             "originThreadId": thread_id,
             "revision": true,
         });
-        let job_id = self.queue.enqueue(&lane, "worker_task", payload, None).await?;
+        let job_id = self.queue.enqueue(&lane, "worker_task", payload).await?;
 
         // Point the task at its new job.
         if let Some(mut t) = self.db.get(COL_TASKS, task_id).await {

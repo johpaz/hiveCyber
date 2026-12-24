@@ -18,7 +18,7 @@ configurar → definir alcance → operar → auditar. Empieza aquí.
 | ProviderRegistry (16 providers, base URLs/modelos alineados a Hive) | 38 | Adaptador único sobre `hive-agent-core` |
 | ToolRegistry (38 tools base) + `cli_exec` gating | 29+ | base/recon/vulns/exploit/forensics/web/office, `--allow-cli-exec` |
 | SkillLoader (17 skills bundled) | 8 | YAML frontmatter + walkdir |
-| DurableQueue + DispatchLoop | 2 | enqueue/claim/complete/find_pending |
+| DurableQueue + DispatchLoop | 6 | cola del SDK, avisos de éxito y fallo, trabajos interrumpidos, importación de la cola anterior |
 | Acceptance checks + policies | 5 | auto-pause @3, auto-disable @5, audit chain |
 | Agent catalog (1+8 agents) | 6 | Caelum + 8 workers seedeados |
 | ToolMiddleware (audit fail-closed + sandbox routing) | 4 | audit obligatorio en loop interactivo **y** workers; E2E contra `hivecyber-worker` real |
@@ -184,7 +184,7 @@ Ver `.env.example` para todas las API keys soportadas.
 - [docs/tools.md](docs/tools.md) — Registro de tools, categorias, SecurityContext, worker sandbox
 - [docs/skills.md](docs/skills.md) — Formato SKILL.md, categorias, loader, prioridad
 - [docs/mcp.md](docs/mcp.md) — MCP JSON-RPC nativo, transportes stdio + SSE, tool-sync, lifecycle
-- [docs/delegation.md](docs/delegation.md) — Coordinator->worker, DurableQueue, JobDoc, acceptance checks
+- [docs/delegation.md](docs/delegation.md) — Coordinator->worker, DurableQueue, acceptance checks
 - [docs/security.md](docs/security.md) — Politicas estrictas, allowlist, auto-pause/disable, audit log, sesssion timeout
 - [docs/providers.md](docs/providers.md) — 16+ providers, trait LlmProvider, adaptador sobre hive-agent-core
 - [docs/cli.md](docs/cli.md) — Comandos CLI completos

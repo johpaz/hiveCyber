@@ -2,7 +2,7 @@ use anyhow::Result;
 use chrono::Utc;
 
 use crate::store::HiveDb;
-use crate::store::collections::{COL_RUNS, RunDoc, COL_JOBS, JobDoc};
+use crate::store::collections::{COL_RUNS, RunDoc};
 
 pub const RUN_STATUS_PENDING: &str = "pending";
 pub const RUN_STATUS_RUNNING: &str = "running";
@@ -10,12 +10,6 @@ pub const RUN_STATUS_COMPLETED: &str = "completed";
 pub const RUN_STATUS_FAILED: &str = "failed";
 pub const RUN_STATUS_INTERRUPTED: &str = "interrupted";
 
-pub const JOB_STATUS_PENDING: &str = "pending";
-pub const JOB_STATUS_RUNNING: &str = "running";
-pub const JOB_STATUS_COMPLETED: &str = "completed";
-pub const JOB_STATUS_FAILED: &str = "failed";
-pub const JOB_STATUS_CANCELLED: &str = "cancelled";
-pub const JOB_STATUS_INTERRUPTED: &str = "interrupted";
 
 pub async fn create_run(
     db: &HiveDb,
@@ -150,8 +144,25 @@ pub async fn complete_run(db: &HiveDb, run_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Cancelación pedida por el operador: el run no se puede reanudar solo.
+/// Bucles de agente en marcha, por run. Un run puede tener más de uno (p. ej. la reinyección de
+/// entregas mientras el operador conversa).
+static LOOPS: std::sync::Mutex<Vec<(String, tokio::task::AbortHandle)>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn track_loop(run_id: &str, handle: tokio::task::AbortHandle) {
+    let mut loops = LOOPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    loops.retain(|(_, h)| !h.is_finished());
+    loops.push((run_id.to_string(), handle));
+}
+
+/// Cancelación pedida por el operador: detiene sus bucles, con la tool que tuvieran en curso, y el
+/// run no se puede reanudar solo.
 pub async fn cancel_run(db: &HiveDb, run_id: &str) -> Result<()> {
+    LOOPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(id, h)| {
+        if id == run_id {
+            h.abort();
+        }
+        id != run_id
+    });
     let mut run = db
         .get(COL_RUNS, run_id)
         .await
@@ -179,81 +190,5 @@ pub async fn fail_run(db: &HiveDb, run_id: &str, error: &str) -> Result<()> {
     }
     db.insert(COL_RUNS, run_id, run).await?;
     crate::events::publish(serde_json::json!({"type":"run","run_id":run_id,"status":RUN_STATUS_FAILED}));
-    Ok(())
-}
-
-pub async fn create_job(
-    db: &HiveDb,
-    lane: &str,
-    job_type: &str,
-    run_id: Option<&str>,
-) -> Result<String> {
-    let id = uuid::Uuid::new_v4().to_string();
-    let now = Utc::now().to_rfc3339();
-
-    let job = JobDoc {
-        id: id.clone(),
-        lane: lane.into(),
-        job_type: job_type.into(),
-        status: JOB_STATUS_PENDING.into(),
-        priority: 0,
-        payload_json: None,
-        run_id: run_id.map(|s| s.into()),
-        attempts: 0,
-        max_attempts: 2,
-        not_before: None,
-        boot_id: None,
-        lease_expires_at: None,
-        result_json: None,
-        error: None,
-        retry_count: 0,
-        created_at: now,
-        started_at: None,
-        finished_at: None,
-    };
-
-    db.insert(COL_JOBS, &id, serde_json::to_value(&job)?).await?;
-    Ok(id)
-}
-
-pub async fn claim_job(db: &HiveDb, job_id: &str, boot_id: &str, lease_ms: u64) -> Result<()> {
-    let mut job = db
-        .get(COL_JOBS, job_id)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("job not found"))?;
-
-    if let Some(obj) = job.as_object_mut() {
-        let status = obj.get("status").and_then(|v| v.as_str()).unwrap_or("");
-        if status != JOB_STATUS_PENDING && status != JOB_STATUS_RUNNING {
-            anyhow::bail!("job not claimable: status={}", status);
-        }
-        obj.insert("status".into(), JOB_STATUS_RUNNING.into());
-        obj.insert("attempts".into(), serde_json::json!(obj.get("attempts").and_then(|v| v.as_u64()).unwrap_or(0) + 1));
-        obj.insert("boot_id".into(), boot_id.into());
-        obj.insert("started_at".into(), Utc::now().to_rfc3339().into());
-        let lease = Utc::now().checked_add_signed(chrono::Duration::milliseconds(lease_ms as i64))
-            .unwrap_or_else(Utc::now);
-        obj.insert("lease_expires_at".into(), lease.to_rfc3339().into());
-    }
-
-    db.insert(COL_JOBS, job_id, job).await?;
-    Ok(())
-}
-
-pub async fn complete_job(db: &HiveDb, job_id: &str, result: serde_json::Value) -> Result<()> {
-    let mut job = db
-        .get(COL_JOBS, job_id)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("job not found"))?;
-
-    if let Some(obj) = job.as_object_mut() {
-        obj.insert("status".into(), JOB_STATUS_COMPLETED.into());
-        obj.insert("result_json".into(), result);
-        obj.insert("boot_id".into(), serde_json::Value::Null);
-        obj.insert("lease_expires_at".into(), serde_json::Value::Null);
-        obj.insert("finished_at".into(), Utc::now().to_rfc3339().into());
-    }
-
-    db.insert(COL_JOBS, job_id, job).await?;
     Ok(())
 }

@@ -26,6 +26,10 @@ pub fn free_port() -> u16 {
 }
 
 pub async fn start_gateway(policy: &std::path::Path) -> Gateway {
+    start_gateway_with(policy, &[]).await
+}
+
+pub async fn start_gateway_with(policy: &std::path::Path, extra: &[&str]) -> Gateway {
     let home = tempfile::tempdir().unwrap();
     let port = free_port();
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_hivecyber-gateway"))
@@ -33,6 +37,8 @@ pub async fn start_gateway(policy: &std::path::Path) -> Gateway {
         .env("OPENAI_API_KEY", "sk-test-fake")
         .args(["--port", &port.to_string(), "--engagement-policy"])
         .arg(policy)
+        .args(extra)
+        .env("HIVECYBER_WORKER_BIN", std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/hivecyber-worker"))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()

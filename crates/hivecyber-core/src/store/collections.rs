@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const COL_AGENTS: &str = "agents";
 pub const COL_RUNS: &str = "runs";
+/// Cola anterior: solo se lee para importar lo pendiente (`harness::durable_queue`).
 pub const COL_JOBS: &str = "jobs";
 pub const COL_TASKS: &str = "tasks";
 pub const COL_MESSAGES: &str = "messages";
@@ -206,36 +207,4 @@ pub struct RunDoc {
     pub turns_used: u32,
     pub tokens_used: u64,
     pub created_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct JobDoc {
-    pub id: String,
-    pub lane: String,
-    #[serde(rename = "type")]
-    pub job_type: String, // chat_turn, worker_task, goal_run
-    pub status: String, // pending, running, completed, failed, cancelled, interrupted
-    pub priority: i32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub payload_json: Option<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub run_id: Option<String>,
-    pub attempts: u32,
-    pub max_attempts: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub not_before: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub boot_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lease_expires_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub result_json: Option<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    pub retry_count: u32,
-    pub created_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub finished_at: Option<String>,
 }

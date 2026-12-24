@@ -117,7 +117,7 @@ Sin sandbox, con cadena de custodia:
 
 ### Delegation (`tools/src/delegation/mod.rs`)
 
-- `task_delegate { worker_id, task_description, mode, acceptance }` -> crea TaskDoc + JobDoc en DurableQueue
+- `task_delegate { worker_id, task_description, mode, acceptance }` -> crea TaskDoc + trabajo en DurableQueue
 - `task_status { task_id }` -> estado de la tarea delegada (lee COL_TASKS)
 
 ## Worker bin sandboxed

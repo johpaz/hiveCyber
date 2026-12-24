@@ -143,7 +143,6 @@ async fn main() -> anyhow::Result<()> {
         runtime: RwLock::new(runtime),
         activation_lock: Mutex::new(()),
         tickets: Default::default(),
-        running: Default::default(),
     });
 
     let api = Router::new()
@@ -157,6 +156,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/events", get(routes::events))
         .route("/tasks", get(routes::list_tasks))
         .route("/tasks/:id", get(routes::get_task))
+        .route("/tasks/:id/retry", post(routes::retry_task))
+        .route("/tasks/:id/discard", post(routes::discard_task))
         .route("/runs/by-thread/:thread/messages", get(admin::run_messages))
         .route("/agents/:id/enable", post(admin::agent_enable))
         .route("/agents/:id/disable", post(admin::agent_disable))

@@ -85,11 +85,24 @@ impl AgentLoop {
         .ok();
 
         tokio::spawn(async move {
-            let result = run_loop(db.clone(), config, opts, tx.clone(), run_id.clone()).await;
+            // En su propia tarea para poder cancelarlo (`run_store::cancel_run`): al abortarla se
+            // suelta la tool en curso y con ella lo que hubiera lanzado.
+            let work = tokio::spawn(run_loop(db.clone(), config, opts, tx.clone(), run_id.clone()));
+            if let Some(rid) = &run_id {
+                crate::agent::run_store::track_loop(rid, work.abort_handle());
+            }
+            let joined = work.await;
+            // El estado de un run cancelado lo pone quien lo cancela.
+            let cancelled = joined.as_ref().is_err_and(|e| e.is_cancelled());
+            let result = match joined {
+                Ok(result) => result,
+                Err(_) if cancelled => Err(anyhow::anyhow!("run cancelado por el operador")),
+                Err(e) => Err(anyhow::anyhow!("el bucle del agente falló: {e}")),
+            };
 
             // Seal the run: completed on a clean finish, interrupted on error so
             // it shows up as resumable.
-            if let Some(rid) = &run_id {
+            if let Some(rid) = run_id.as_ref().filter(|_| !cancelled) {
                 match &result {
                     Ok(()) => {
                         let _ = crate::agent::run_store::complete_run(&db, rid).await;

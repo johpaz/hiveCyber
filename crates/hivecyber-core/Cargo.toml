@@ -27,6 +27,7 @@ hivecyber-mcp = { path = "../hivecyber-mcp" }
 hivecyber-skills = { path = "../hivecyber-skills" }
 tantivy = "0.22"
 hivedb-core = { workspace = true }
+hive-agent-core = { workspace = true, features = ["harness"] }
 aes-gcm = "0.10"
 rand = "0.8"
 base64 = "0.22"

@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use hivecyber_core::{Config, HiveDb};
 use hivecyber_core::agent::{catalog, AgentLoop};
-use hivecyber_core::bootstrap::{backfill_catalog_tools, build_worker_prompt, bundled_skills_dir, ensure_seed_agents, handle_job_completion, init_mcp, install_terminal_hook, run_agent_and_print, sync_skills_to_db};
+use hivecyber_core::bootstrap::{backfill_catalog_tools, build_worker_prompt, bundled_skills_dir, ensure_seed_agents, init_mcp, install_terminal_hook, run_agent_and_print, sync_skills_to_db};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -117,12 +117,30 @@ enum Commands {
         #[command(subcommand)]
         action: AuditCommands,
     },
+    /// Tareas delegadas; las interrumpidas esperan a que decidas.
+    Tasks {
+        #[command(subcommand)]
+        action: TasksCommands,
+    },
     /// Hallazgos registrados por los agentes (revisión humana obligatoria).
     Findings {
         #[command(subcommand)]
         action: FindingsCommands,
     },
     Version,
+}
+
+#[derive(Subcommand)]
+enum TasksCommands {
+    /// Lista tareas (más recientes primero).
+    List {
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// Vuelve a encolar una tarea interrumpida; la ejecuta el siguiente chat, run o daemon.
+    Retry { id: String },
+    /// Da por fallida una tarea interrumpida.
+    Discard { id: String },
 }
 
 #[derive(Subcommand)]
@@ -367,6 +385,7 @@ async fn main() -> anyhow::Result<()> {
             cmd_egress_rules(security.clone(), allow, resolver, resolve_hosts).await
         }
         Commands::Audit { action } => cmd_audit(db.clone(), action).await,
+        Commands::Tasks { action } => cmd_tasks(db.clone(), &security.operator_id, action).await,
         Commands::Findings { action } => cmd_findings(db.clone(), security.clone(), action).await,
         Commands::Version => {
             println!("hivecyber {}", hivecyber_core::VERSION);
@@ -809,7 +828,7 @@ async fn cmd_run(
 
     let mut clean_polls = 0u32;
     loop {
-        let busy = *active.lock().await > 0 || count_in_flight_jobs(&db).await > 0;
+        let busy = *active.lock().await > 0 || dispatch.queue().in_flight().await? > 0;
         if busy {
             clean_polls = 0;
         } else {
@@ -895,15 +914,6 @@ async fn cmd_daemon(
     hivecyber_tools::process::kill_all();
     println!("hivecyber daemon: apagando");
     Ok(())
-}
-async fn count_in_flight_jobs(db: &HiveDb) -> usize {
-    let jobs = db.list(hivecyber_core::store::collections::COL_JOBS).await;
-    jobs.into_iter()
-        .filter(|(_, v)| {
-            let s = v.get("status").and_then(|x| x.as_str()).unwrap_or("");
-            s == "pending" || s == "running"
-        })
-        .count()
 }
 async fn cmd_agent(db: Arc<HiveDb>, action: AgentCommands) -> anyhow::Result<()> {
     match action {
@@ -1810,4 +1820,34 @@ mod backfill_tests {
         assert_eq!(list(db.get(COL_AGENTS, "web_pentester").await.unwrap()), ["nikto"]);
         std::fs::remove_dir_all(&dir).ok();
     }
+}
+
+async fn cmd_tasks(db: Arc<HiveDb>, operator: &str, action: TasksCommands) -> anyhow::Result<()> {
+    use hivecyber_core::security::audit::append_audit;
+    let queue = hivecyber_core::harness::DurableQueue::new((*db).clone());
+    match action {
+        TasksCommands::List { status } => {
+            // Contar abre la cola, y con ello importa lo que quedara de la anterior.
+            let waiting = queue.in_flight().await?;
+            let mut tasks = db.list(hivecyber_core::store::collections::COL_TASKS).await;
+            tasks.retain(|(_, t)| status.as_deref().is_none_or(|s| t["status"] == s));
+            tasks.sort_by(|a, b| b.1["updated_at"].as_str().cmp(&a.1["updated_at"].as_str()));
+            for (id, t) in &tasks {
+                let text: String = t["task_description"].as_str().unwrap_or("").chars().take(80).collect();
+                println!("{id}  {:<20} {:<20} {}", t["status"].as_str().unwrap_or("?"), t["worker_id"].as_str().unwrap_or("?"), text.replace('\n', " "));
+            }
+            println!("{} tareas; {waiting} trabajos en cola", tasks.len());
+        }
+        TasksCommands::Retry { id } => {
+            let job = queue.retry_interrupted(&id).await?;
+            append_audit(&db, "task_retry", &id, "cli", &job, operator).await?;
+            println!("Tarea {id} en cola: la ejecutará el siguiente chat, run o daemon.");
+        }
+        TasksCommands::Discard { id } => {
+            queue.discard_interrupted(&id).await?;
+            append_audit(&db, "task_discard", &id, "cli", &id, operator).await?;
+            println!("Tarea {id} descartada.");
+        }
+    }
+    Ok(())
 }

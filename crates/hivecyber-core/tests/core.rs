@@ -552,58 +552,40 @@ async fn test_run_store_fail_run() {
     assert_eq!(run.get("status").and_then(|v| v.as_str()), Some("failed"));
 }
 
+/// Por el camino real (dispatcher + ejecutor): un worker que no puede trabajar cierra la tarea
+/// como fallida y el grupo del coordinador se completa.
 #[tokio::test]
-async fn test_durable_queue_enqueue_and_complete() {
+async fn test_failed_worker_closes_the_delegation_group() {
+    use hivecyber_core::agent::delegation_backend::TaskDelegateBackend;
+    use hivecyber_core::harness::DispatchLoop;
+    use hivecyber_tools::delegation::TaskDelegateBackend as _;
+
     let db = temp_db().await;
-    let queue = hivecyber_core::harness::DurableQueue::new(db.clone());
+    let mut config = hivecyber_core::config::Config::default();
+    config.home_dir = std::env::temp_dir().join(format!("hc_disp_{}", uuid::Uuid::new_v4())).display().to_string();
+    let dispatch = Arc::new(DispatchLoop::new(db.clone(), config.clone()));
+    hivecyber_core::bootstrap::install_terminal_hook(
+        Arc::new(db.clone()), config.clone(), Default::default(), dispatch.queue(), None,
+    );
+    let backend = TaskDelegateBackend { db: db.clone(), queue: dispatch.queue() };
+    // Ese agente no existe en la base: el ejecutor falla antes de llamar a ningún modelo.
+    let (task, _) = backend.create_task("recon_operator", "x", vec![], "turn-f", "thread-f").await.unwrap();
+    dispatch.clone().start().await;
 
-    let job_id = queue
-        .enqueue("task:test_1", "worker_task", serde_json::json!({"taskId": "t1"}), None)
-        .await
-        .unwrap();
-
-    let job = db.get(COL_JOBS, &job_id).await.unwrap();
-    assert_eq!(job.get("status").and_then(|v| v.as_str()), Some("pending"));
-    assert_eq!(job.get("lane").and_then(|v| v.as_str()), Some("task:test_1"));
-
-    queue.claim_job(&job_id).await.unwrap();
-    let job = db.get(COL_JOBS, &job_id).await.unwrap();
-    assert_eq!(job.get("status").and_then(|v| v.as_str()), Some("running"));
-
-    queue
-        .complete_job(&job_id, serde_json::json!({"result": "ok"}))
-        .await
-        .unwrap();
-    let job = db.get(COL_JOBS, &job_id).await.unwrap();
-    assert_eq!(job.get("status").and_then(|v| v.as_str()), Some("completed"));
-}
-
-#[tokio::test]
-async fn test_durable_queue_find_pending_by_lane() {
-    let db = temp_db().await;
-    let queue = hivecyber_core::harness::DurableQueue::new(db.clone());
-
-    queue
-        .enqueue("task:a", "worker_task", serde_json::json!({}), None)
-        .await
-        .unwrap();
-    queue
-        .enqueue("task:b", "worker_task", serde_json::json!({}), None)
-        .await
-        .unwrap();
-    queue
-        .enqueue("task:a", "worker_task", serde_json::json!({}), None)
-        .await
-        .unwrap();
-
-    let pending_a = queue.find_pending_by_lane("task:a").await;
-    assert_eq!(pending_a.len(), 2);
-
-    let pending_b = queue.find_pending_by_lane("task:b").await;
-    assert_eq!(pending_b.len(), 1);
-
-    let pending_c = queue.find_pending_by_lane("task:c").await;
-    assert_eq!(pending_c.len(), 0);
+    let mut group = serde_json::Value::Null;
+    for _ in 0..100 {
+        group = db.get(hivecyber_core::store::collections::COL_DELEGATION_GROUPS, "turn-f").await.unwrap();
+        if group["failed"].as_array().is_some_and(|f| !f.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    dispatch.stop().await;
+    std::fs::remove_dir_all(&config.home_dir).ok();
+    assert_eq!(group["failed"], serde_json::json!([task]));
+    let doc = db.get(COL_TASKS, &task).await.unwrap();
+    assert_eq!(doc["status"], "failed");
+    assert!(doc["delivery"]["content"].as_str().unwrap().contains("agent not found"), "{doc}");
 }
 
 #[tokio::test]

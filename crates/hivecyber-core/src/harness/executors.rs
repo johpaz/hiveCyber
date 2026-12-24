@@ -1,6 +1,5 @@
 use anyhow::Result;
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tracing::info;
 
@@ -11,17 +10,9 @@ use crate::tool_runtime::middleware::{AuditCtx, ToolMiddleware, execute_tool_bat
 use crate::agent::acceptance::{resolve_artifact_checks, run_acceptance_checks, verdict, CheckStatus};
 use crate::config::Config;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExecutorResult {
-    pub ok: bool,
-    pub retryable: bool,
-    pub result: serde_json::Value,
-}
-
 #[async_trait]
 pub trait JobExecutor: Send + Sync {
-    fn job_type(&self) -> &str;
-    async fn execute(&self, job_id: &str, payload: &serde_json::Value) -> Result<ExecutorResult>;
+    async fn execute(&self, job_id: &str, payload: &serde_json::Value) -> Result<serde_json::Value>;
 }
 
 pub struct WorkerTaskExecutor {
@@ -50,11 +41,7 @@ impl WorkerTaskExecutor {
 
 #[async_trait]
 impl JobExecutor for WorkerTaskExecutor {
-    fn job_type(&self) -> &str {
-        "worker_task"
-    }
-
-    async fn execute(&self, job_id: &str, payload: &serde_json::Value) -> Result<ExecutorResult> {
+    async fn execute(&self, job_id: &str, payload: &serde_json::Value) -> Result<serde_json::Value> {
         let task_id = payload
             .get("taskId")
             .and_then(|t| t.as_str())
@@ -342,16 +329,12 @@ impl JobExecutor for WorkerTaskExecutor {
                     obj.insert("updated_at".into(), chrono::Utc::now().to_rfc3339().into());
                 }
                 self.db.insert(COL_TASKS, task_id, task_val).await?;
-                Ok(ExecutorResult {
-                    ok: false,
-                    retryable: false,
-                    result: serde_json::json!({
+                Ok(serde_json::json!({
                         "status": "failed",
                         "delivery": delivery_text,
                         "checks": checks_json,
                         "tool_calls": tool_call_count,
-                    }),
-                })
+                    }))
             }
             CheckStatus::Passed => {
                 crate::security::policies::increment_helpful(&self.db, worker_id).await?;
@@ -367,17 +350,13 @@ impl JobExecutor for WorkerTaskExecutor {
                     obj.insert("updated_at".into(), chrono::Utc::now().to_rfc3339().into());
                 }
                 self.db.insert(COL_TASKS, task_id, task_val).await?;
-                Ok(ExecutorResult {
-                    ok: true,
-                    retryable: false,
-                    result: serde_json::json!({
+                Ok(serde_json::json!({
                         "status": "completed",
                         "delivery": delivery_text,
                         "evidence": evidence,
                         "checks": checks_json,
                         "tool_calls": tool_call_count,
-                    }),
-                })
+                    }))
             }
             CheckStatus::Pending | CheckStatus::Unchecked => {
                 let mut task_val = self.db.get(COL_TASKS, task_id).await.unwrap_or_default();
@@ -395,18 +374,14 @@ impl JobExecutor for WorkerTaskExecutor {
                     obj.insert("updated_at".into(), chrono::Utc::now().to_rfc3339().into());
                 }
                 self.db.insert(COL_TASKS, task_id, task_val).await?;
-                Ok(ExecutorResult {
-                    ok: false,
-                    retryable: false,
-                    result: serde_json::json!({
+                Ok(serde_json::json!({
                         "status": acceptance_status,
                         "delivery": delivery_text,
                         "evidence": evidence,
                         "checks": checks_json,
                         "tool_calls": tool_call_count,
                         "acceptance": "no verificado — no se acredita como util",
-                    }),
-                })
+                    }))
             }
         }
     }

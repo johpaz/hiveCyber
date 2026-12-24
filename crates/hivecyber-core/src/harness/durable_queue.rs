@@ -1,272 +1,474 @@
-use anyhow::Result;
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::Arc;
-use tokio::sync::Mutex;
-use tokio::time::{interval, Duration};
+//! Cola de tareas delegadas sobre la del SDK (`hive_agent_core::harness`): reclamar, renovar y
+//! cerrar un trabajo son cambios atómicos, y solo lo cierra quien lo tiene.
+//!
+//! Aquí queda lo propio de hiveCyber: un trabajo interrumpido (caída, suspensión) puede haber
+//! tocado ya un objetivo, así que no se repite solo. Su tarea pasa a `interrupted` y el operador la
+//! relanza o la descarta.
 
-use crate::store::HiveDb;
-use crate::store::collections::{COL_JOBS, JobDoc};
-use crate::agent::run_store::{
-    JOB_STATUS_PENDING, JOB_STATUS_RUNNING, JOB_STATUS_COMPLETED,
-    JOB_STATUS_FAILED, JOB_STATUS_CANCELLED,
+use std::sync::{Arc, Mutex, PoisonError};
+
+use anyhow::{anyhow, bail, Result};
+use hive_agent_core::harness::{
+    DurableQueue as SdkQueue, Job, JobFilter, JobInput, JobStatus, QueuePolicy, Resolution, WorkerPool,
 };
+use hive_agent_core::sessions::SessionStore;
+use serde_json::{json, Value};
+use tokio::sync::OnceCell;
 
-pub const DEFAULT_MAX_GLOBAL_CONCURRENCY: usize = 4;
-pub const JOB_LEASE_MS: u64 = 30 * 60 * 1000;
-pub const LEASE_RENEW_MS: u64 = 30 * 1000;
-pub const MAINTENANCE_TICK_MS: u64 = 10 * 1000;
-pub const MAX_RETRIES: u32 = 3;
+use crate::store::collections::{COL_JOBS, COL_TASKS};
+use crate::store::HiveDb;
 
-type TerminalHook = Arc<dyn Fn(String, serde_json::Value) + Send + Sync>;
+/// Estado de una tarea cuyo trabajo se cortó y espera al operador.
+pub const TASK_INTERRUPTED: &str = "interrupted";
+/// Campo de la tarea con el trabajo que habría que relanzar.
+const HELD_JOB: &str = "interrupted_job";
+
+fn policy() -> QueuePolicy {
+    QueuePolicy {
+        // De uno en uno, como hasta ahora: los grupos de delegación no admiten cierres simultáneos.
+        max_concurrency: 1,
+        // Se renueva sola mientras el trabajo corre; tras una caída, esto tarda en detectarse.
+        lease_ms: if cfg!(test) { 300 } else { 120_000 },
+        task_timeout_ms: None,
+        max_payload_bytes: 1_048_576,
+        ..Default::default()
+    }
+}
+
+/// Recibe el payload del trabajo y su resultado (`{"status": …}`).
+type TerminalHook = Arc<dyn Fn(Value, Value) + Send + Sync>;
 
 pub struct DurableQueue {
     db: HiveDb,
-    max_concurrency: usize,
-    running_count: Arc<Mutex<usize>>,
-    terminal_hooks: Arc<Mutex<Vec<TerminalHook>>>,
-    boot_id: String,
+    queue: SdkQueue,
+    ready: OnceCell<()>,
+    hooks: Mutex<Vec<TerminalHook>>,
+}
+
+/// Las llamadas del SDK a la base son síncronas.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> hive_agent_core::Result<T> + Send + 'static,
+) -> Result<T> {
+    Ok(tokio::task::spawn_blocking(work).await??)
 }
 
 impl DurableQueue {
     pub fn new(db: HiveDb) -> Self {
-        DurableQueue {
-            db,
-            max_concurrency: DEFAULT_MAX_GLOBAL_CONCURRENCY,
-            running_count: Arc::new(Mutex::new(0)),
-            terminal_hooks: Arc::new(Mutex::new(Vec::new())),
-            boot_id: uuid::Uuid::new_v4().to_string(),
-        }
+        let queue = SessionStore::from_db(db.engine().clone(), "hivecyber".into())
+            .and_then(|store| store.queue("workers"))
+            .expect("identificadores de cola válidos");
+        DurableQueue { db, queue, ready: OnceCell::new(), hooks: Mutex::new(Vec::new()) }
     }
 
-    pub fn with_max_concurrency(mut self, max: usize) -> Self {
-        self.max_concurrency = max;
-        self
-    }
-
-    pub fn boot_id(&self) -> &str {
-        &self.boot_id
-    }
-
-    pub async fn enqueue(
-        &self,
-        lane: &str,
-        job_type: &str,
-        payload: serde_json::Value,
-        run_id: Option<&str>,
-    ) -> Result<String> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let now = chrono::Utc::now().to_rfc3339();
-
-        let job = JobDoc {
-            id: id.clone(),
-            lane: lane.into(),
-            job_type: job_type.into(),
-            status: JOB_STATUS_PENDING.into(),
-            priority: 0,
-            payload_json: Some(payload),
-            run_id: run_id.map(|s| s.into()),
-            attempts: 0,
-            max_attempts: 2,
-            not_before: None,
-            boot_id: None,
-            lease_expires_at: None,
-            result_json: None,
-            error: None,
-            retry_count: 0,
-            created_at: now,
-            started_at: None,
-            finished_at: None,
-        };
-
-        self.db.insert(COL_JOBS, &id, serde_json::to_value(&job)?).await?;
-        tracing::info!("enqueued job {} lane={} type={}", id, lane, job_type);
-        Ok(id)
-    }
-
-    pub async fn find_pending_by_lane(&self, lane: &str) -> Vec<(String, String, serde_json::Value)> {
-        let jobs = self.db.list(COL_JOBS).await;
-        let now = chrono::Utc::now();
-
-        jobs.into_iter()
-            .filter(|(_, v)| {
-                let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
-                let job_lane = v.get("lane").and_then(|l| l.as_str()).unwrap_or("");
-                if status != JOB_STATUS_PENDING || job_lane != lane {
-                    return false;
-                }
-                if let Some(nb) = v.get("not_before").and_then(|n| n.as_str()) {
-                    if let Ok(nb_time) = chrono::DateTime::parse_from_rfc3339(nb) {
-                        return nb_time.with_timezone(&chrono::Utc) <= now;
-                    }
-                }
-                true
+    /// Abre la cola e importa, una vez, los trabajos de la cola anterior.
+    async fn ready(&self) -> Result<()> {
+        self.ready
+            .get_or_try_init(|| async {
+                let queue = self.queue.clone();
+                blocking(move || queue.open(policy())).await?;
+                self.import_previous().await
             })
-            .map(|(id, v)| {
-                let jtype = v.get("type").and_then(|t| t.as_str()).unwrap_or("").to_string();
-                let payload = v.get("payload_json").cloned().unwrap_or(serde_json::Value::Null);
-                (id, jtype, payload)
-            })
-            .collect()
-    }
-
-    pub async fn claim_job(&self, job_id: &str) -> Result<JobDoc> {
-        let mut job_val = self
-            .db
-            .get(COL_JOBS, job_id)
             .await
-            .ok_or_else(|| anyhow::anyhow!("job not found"))?;
-
-        let status = job_val.get("status").and_then(|s| s.as_str()).unwrap_or("");
-        if status != JOB_STATUS_PENDING {
-            anyhow::bail!("job not claimable: status={}", status);
-        }
-
-        if let Some(obj) = job_val.as_object_mut() {
-            let attempts = obj.get("attempts").and_then(|a| a.as_u64()).unwrap_or(0) + 1;
-            obj.insert("status".into(), JOB_STATUS_RUNNING.into());
-            obj.insert("attempts".into(), serde_json::json!(attempts));
-            obj.insert("boot_id".into(), self.boot_id.clone().into());
-            obj.insert("started_at".into(), chrono::Utc::now().to_rfc3339().into());
-            let lease = chrono::Utc::now()
-                .checked_add_signed(chrono::Duration::milliseconds(JOB_LEASE_MS as i64))
-                .unwrap_or_else(chrono::Utc::now);
-            obj.insert("lease_expires_at".into(), lease.to_rfc3339().into());
-        }
-
-        self.db.insert(COL_JOBS, job_id, job_val.clone()).await?;
-        Ok(serde_json::from_value(job_val)?)
+            .copied()
     }
 
-    pub async fn complete_job(&self, job_id: &str, result: serde_json::Value) -> Result<()> {
-        let mut job = self.db.get(COL_JOBS, job_id).await
-            .ok_or_else(|| anyhow::anyhow!("job not found"))?;
-
-        if let Some(obj) = job.as_object_mut() {
-            obj.insert("status".into(), JOB_STATUS_COMPLETED.into());
-            obj.insert("result_json".into(), result.clone());
-            obj.insert("boot_id".into(), serde_json::Value::Null);
-            obj.insert("lease_expires_at".into(), serde_json::Value::Null);
-            obj.insert("finished_at".into(), chrono::Utc::now().to_rfc3339().into());
-        }
-
-        self.db.insert(COL_JOBS, job_id, job).await?;
-        self.fire_terminal_hooks(job_id, result).await;
-        Ok(())
+    pub async fn enqueue(&self, lane: &str, job_type: &str, payload: Value) -> Result<String> {
+        self.ready().await?;
+        self.put(lane, job_type, payload, None).await
     }
 
-    pub async fn fail_job(&self, job_id: &str, error: &str) -> Result<()> {
-        let mut job = self.db.get(COL_JOBS, job_id).await
-            .ok_or_else(|| anyhow::anyhow!("job not found"))?;
-
-        if let Some(obj) = job.as_object_mut() {
-            let retry_count = obj.get("retry_count").and_then(|r| r.as_u64()).unwrap_or(0) as u32;
-            let max_retries = MAX_RETRIES;
-
-            if retry_count < max_retries {
-                let delay_ms = 1000u64 * (1 << retry_count.min(5));
-                let not_before = chrono::Utc::now()
-                    .checked_add_signed(chrono::Duration::milliseconds(delay_ms as i64))
-                    .unwrap_or_else(chrono::Utc::now);
-                obj.insert("status".into(), JOB_STATUS_PENDING.into());
-                obj.insert("retry_count".into(), serde_json::json!(retry_count + 1));
-                obj.insert("not_before".into(), not_before.to_rfc3339().into());
-                obj.insert("error".into(), error.into());
-                obj.insert("boot_id".into(), serde_json::Value::Null);
-                obj.insert("lease_expires_at".into(), serde_json::Value::Null);
-                tracing::warn!("job {} failed (retry {}/{}), requeue in {}ms", job_id, retry_count + 1, max_retries, delay_ms);
-            } else {
-                obj.insert("status".into(), JOB_STATUS_FAILED.into());
-                obj.insert("error".into(), error.into());
-                obj.insert("boot_id".into(), serde_json::Value::Null);
-                obj.insert("lease_expires_at".into(), serde_json::Value::Null);
-                obj.insert("finished_at".into(), chrono::Utc::now().to_rfc3339().into());
-                tracing::error!("job {} failed permanently: {}", job_id, error);
+    async fn put(&self, lane: &str, job_type: &str, payload: Value, key: Option<String>) -> Result<String> {
+        let input = JobInput {
+            kind: job_type.into(),
+            lane: lane.into(),
+            payload,
+            priority: 0,
+            not_before: None,
+            max_attempts: 1,
+            retry_safe: false,
+            idempotency_key: key,
+            objective_id: None,
+            depth: 1,
+        };
+        let queue = self.queue.clone();
+        let job = blocking(move || match queue.enqueue(input.clone()) {
+            // La cola conserva los trabajos terminados hasta su tope: se van los más antiguos.
+            Err(e) if e.to_string().contains("QUEUE_RETENTION_LIMIT") => {
+                let filter = JobFilter { kind: Some(input.kind.clone()), ..Default::default() };
+                let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                queue.purge_jobs(&filter, now, 200)?;
+                queue.enqueue(input)
             }
-        }
-
-        self.db.insert(COL_JOBS, job_id, job).await?;
-        Ok(())
+            other => other,
+        })
+        .await?;
+        tracing::info!("enqueued job {} lane={} type={}", job.id, lane, job_type);
+        Ok(job.id)
     }
 
-    pub async fn cancel_job(&self, job_id: &str) -> Result<()> {
-        let mut job = self.db.get(COL_JOBS, job_id).await
-            .ok_or_else(|| anyhow::anyhow!("job not found"))?;
-
-        if let Some(obj) = job.as_object_mut() {
-            obj.insert("status".into(), JOB_STATUS_CANCELLED.into());
-            obj.insert("boot_id".into(), serde_json::Value::Null);
-            obj.insert("lease_expires_at".into(), serde_json::Value::Null);
-            obj.insert("finished_at".into(), chrono::Utc::now().to_rfc3339().into());
-        }
-
-        self.db.insert(COL_JOBS, job_id, job).await?;
-        Ok(())
+    pub async fn job(&self, id: &str) -> Result<Option<Job>> {
+        self.ready().await?;
+        let (queue, id) = (self.queue.clone(), id.to_string());
+        blocking(move || queue.get(&id)).await
     }
 
-    pub async fn check_expired_leases(&self) -> Result<Vec<String>> {
-        let jobs = self.db.list(COL_JOBS).await;
-        let now = chrono::Utc::now();
-        let mut expired = Vec::new();
-
-        for (id, v) in jobs {
-            let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
-            if status != JOB_STATUS_RUNNING {
-                continue;
-            }
-            if let Some(lease) = v.get("lease_expires_at").and_then(|l| l.as_str()) {
-                if let Ok(lease_time) = chrono::DateTime::parse_from_rfc3339(lease) {
-                    if lease_time.with_timezone(&chrono::Utc) <= now {
-                        let attempts = v.get("attempts").and_then(|a| a.as_u64()).unwrap_or(0) as u32;
-                        let max_attempts = v.get("max_attempts").and_then(|a| a.as_u64()).unwrap_or(2) as u32;
-
-                        let mut job = v.clone();
-                        if let Some(obj) = job.as_object_mut() {
-                            if attempts >= max_attempts {
-                                obj.insert("status".into(), "interrupted".into());
-                            } else {
-                                obj.insert("status".into(), JOB_STATUS_PENDING.into());
-                            }
-                            obj.insert("boot_id".into(), serde_json::Value::Null);
-                            obj.insert("lease_expires_at".into(), serde_json::Value::Null);
-                        }
-                        self.db.insert(COL_JOBS, &id, job).await?;
-                        expired.push(id.clone());
-                        tracing::warn!("lease expired for job {}, reclaiming", id);
-                    }
-                }
-            }
-        }
-
-        Ok(expired)
+    /// Trabajos por estado, sin contar los terminados.
+    async fn active(&self) -> Result<Value> {
+        self.ready().await?;
+        let queue = self.queue.clone();
+        Ok(blocking(move || queue.inspect()).await?["active_counts"].take())
     }
 
-    pub async fn get_running_count(&self) -> usize {
-        *self.running_count.lock().await
+    /// Trabajos pendientes o en marcha.
+    pub async fn in_flight(&self) -> Result<usize> {
+        let active = self.active().await?;
+        Ok(active.as_object().map_or(0, |m| m.values().filter_map(Value::as_u64).sum::<u64>() as usize))
+    }
+
+    pub async fn running(&self) -> Result<usize> {
+        Ok(self.active().await?["running"].as_u64().unwrap_or(0) as usize)
     }
 
     pub fn register_terminal_hook(&self, hook: TerminalHook) {
-        let hooks = self.terminal_hooks.clone();
-        tokio::spawn(async move {
-            hooks.lock().await.push(hook);
-        });
+        self.hooks.lock().unwrap_or_else(PoisonError::into_inner).push(hook);
     }
 
-    async fn fire_terminal_hooks(&self, job_id: &str, result: serde_json::Value) {
-        let hooks = self.terminal_hooks.lock().await;
-        for hook in hooks.iter() {
-            hook(job_id.to_string(), result.clone());
+    fn notify(&self, payload: Value, result: Value) {
+        let hooks = self.hooks.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        for hook in hooks {
+            hook(payload.clone(), result.clone());
         }
     }
 
-    pub async fn list_lanes(&self) -> Vec<String> {
-        let jobs = self.db.list(COL_JOBS).await;
-        let mut lanes: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for (_, v) in jobs {
-            if let Some(lane) = v.get("lane").and_then(|l| l.as_str()) {
-                lanes.insert(lane.to_string());
+    pub(crate) fn pool(&self) -> Result<WorkerPool> {
+        Ok(WorkerPool::new(self.queue.clone(), format!("hivecyber-{}", uuid::Uuid::new_v4()))?)
+    }
+
+    /// Una vuelta: aparta los interrumpidos y ejecuta el siguiente trabajo. `false` si no había.
+    pub(crate) async fn work(&self, pool: &WorkerPool) -> Result<bool> {
+        self.ready().await?;
+        self.settle_interrupted().await?;
+        let done = pool.run_once().await?;
+        for job in &done {
+            // Un trabajo sin resultado confirmado lo recoge la siguiente vuelta.
+            if job.status == JobStatus::Uncertain {
+                continue;
+            }
+            let result = job.result.clone().unwrap_or_else(|| json!({"status": "failed", "error": job.error}));
+            self.notify(job.input.payload.clone(), result);
+        }
+        Ok(!done.is_empty())
+    }
+
+    async fn settle_interrupted(&self) -> Result<()> {
+        if self.active().await?["uncertain"].as_u64().unwrap_or(0) == 0 {
+            return Ok(());
+        }
+        let queue = self.queue.clone();
+        let filter = JobFilter { status: vec![JobStatus::Uncertain], ..Default::default() };
+        let mut cursor: Option<String> = None;
+        loop {
+            let (q, f, c) = (queue.clone(), filter.clone(), cursor.take());
+            let mut page = blocking(move || q.list_where(&f, 200, c.as_deref())).await?;
+            for job in serde_json::from_value::<Vec<Job>>(page["items"].take())? {
+                let reason = job.error.clone().unwrap_or_else(|| "interrumpido".into());
+                // Primero la tarea: si esto se corta a medias, la siguiente vuelta lo repite.
+                let finished = self.hold(&job.input.lane, &job.input.kind, &job.input.payload, &reason).await?;
+                let (q, id, execution) = (queue.clone(), job.id.clone(), job.execution_id.clone().unwrap_or_default());
+                blocking(move || q.reconcile(&id, &execution, Resolution::Failed { error: reason })).await?;
+                if let Some(status) = finished {
+                    self.notify(job.input.payload, json!({ "status": status }));
+                }
+            }
+            cursor = page["next_cursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                return Ok(());
             }
         }
-        lanes.into_iter().collect()
+    }
+
+    /// Deja la tarea a la espera del operador. Si el worker ya había entregado, no hay nada que
+    /// revisar: devuelve el estado de la entrega.
+    async fn hold(&self, lane: &str, kind: &str, payload: &Value, reason: &str) -> Result<Option<String>> {
+        let Some(task_id) = payload["taskId"].as_str() else { return Ok(None) };
+        let Some(mut task) = self.db.get(COL_TASKS, task_id).await else { return Ok(None) };
+        let status = task["status"].as_str().unwrap_or("").to_string();
+        if !matches!(status.as_str(), "" | "pending" | "running" | TASK_INTERRUPTED) {
+            return Ok(Some(status));
+        }
+        task["status"] = TASK_INTERRUPTED.into();
+        task["error"] = reason.into();
+        task[HELD_JOB] = json!({"lane": lane, "kind": kind, "payload": payload});
+        self.save_task(task_id, task).await?;
+        eprintln!("[sistema] tarea {task_id} interrumpida ({reason}): no se repite sola, revísala (relanzar o descartar)");
+        Ok(None)
+    }
+
+    async fn save_task(&self, task_id: &str, mut task: Value) -> Result<()> {
+        task["updated_at"] = chrono::Utc::now().to_rfc3339().into();
+        let status = task["status"].clone();
+        self.db.insert(COL_TASKS, task_id, task).await?;
+        crate::events::publish(json!({"type": "task", "task_id": task_id, "status": status}));
+        Ok(())
+    }
+
+    /// La tarea interrumpida, ya sin su trabajo, y ese trabajo.
+    async fn held(&self, task_id: &str) -> Result<(Value, Value)> {
+        self.ready().await?;
+        let mut task = self.db.get(COL_TASKS, task_id).await.ok_or_else(|| anyhow!("task not found: {task_id}"))?;
+        if task["status"] != TASK_INTERRUPTED {
+            bail!("la tarea {task_id} no está interrumpida (estado: {})", task["status"].as_str().unwrap_or("?"));
+        }
+        let held = task.as_object_mut().and_then(|t| {
+            t.remove("error");
+            t.remove(HELD_JOB)
+        });
+        Ok((task, held.ok_or_else(|| anyhow!("la tarea {task_id} no guarda su trabajo"))?))
+    }
+
+    /// El operador decide repetir una tarea interrumpida.
+    pub async fn retry_interrupted(&self, task_id: &str) -> Result<String> {
+        let (mut task, held) = self.held(task_id).await?;
+        let (lane, kind) = (held["lane"].as_str().unwrap_or(""), held["kind"].as_str().unwrap_or(""));
+        // Antes de encolar: el trabajo puede empezar, y acabar, enseguida.
+        let before = self.db.get(COL_TASKS, task_id).await.unwrap_or_default();
+        task["status"] = "pending".into();
+        self.save_task(task_id, task).await?;
+        match self.put(lane, kind, held["payload"].clone(), None).await {
+            Ok(id) => Ok(id),
+            Err(e) => {
+                self.save_task(task_id, before).await?;
+                Err(e)
+            }
+        }
+    }
+
+    /// El operador la descarta: cuenta como fallida para el coordinador que la espera.
+    pub async fn discard_interrupted(&self, task_id: &str) -> Result<()> {
+        let (mut task, held) = self.held(task_id).await?;
+        task["status"] = "failed".into();
+        task["delivery"] = json!({"content": "Tarea interrumpida y descartada por el operador. No la repitas."});
+        self.save_task(task_id, task).await?;
+        self.notify(held["payload"].clone(), json!({"status": "failed"}));
+        Ok(())
+    }
+
+    /// Trabajos de la cola propia anterior (`jobs`). Los que no habían empezado pasan a esta; los
+    /// que sí, quedan para revisión. Los terminados se dejan donde están, como historial.
+    async fn import_previous(&self) -> Result<()> {
+        for (id, mut doc) in self.db.list(COL_JOBS).await {
+            let status = doc["status"].as_str().unwrap_or("").to_string();
+            if !matches!(status.as_str(), "pending" | "running") {
+                continue;
+            }
+            let payload = if doc["payload_json"].is_object() { doc["payload_json"].clone() } else { json!({}) };
+            let lane = doc["lane"].as_str().unwrap_or("").to_string();
+            let kind = doc["type"].as_str().unwrap_or("").to_string();
+            if status == "pending" && doc["attempts"].as_u64().unwrap_or(0) == 0 {
+                let new = match self.put(&lane, &kind, payload.clone(), Some(format!("jobs:{id}"))).await {
+                    Ok(new) => new,
+                    Err(e) => {
+                        eprintln!("[sistema] trabajo anterior {id} sin importar: {e}");
+                        continue;
+                    }
+                };
+                if let Some(task_id) = payload["taskId"].as_str() {
+                    if let Some(mut task) = self.db.get(COL_TASKS, task_id).await {
+                        task["job_id"] = new.clone().into();
+                        self.db.insert(COL_TASKS, task_id, task).await?;
+                    }
+                }
+                doc["status"] = "migrated".into();
+                doc["migrated_to"] = new.into();
+            } else {
+                self.hold(&lane, &kind, &payload, "había empezado con la versión anterior").await?;
+                doc["status"] = "interrupted".into();
+            }
+            self.db.insert(COL_JOBS, &id, doc).await?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hive_agent_core::harness::JobOutcome;
+    use hive_agent_core::provider::CancellationToken;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    struct Bed {
+        db: HiveDb,
+        queue: Arc<DurableQueue>,
+        heard: Arc<Mutex<Vec<(Value, Value)>>>,
+        _dir: tempfile::TempDir,
+    }
+
+    async fn bed() -> Bed {
+        let dir = tempfile::tempdir().unwrap();
+        let db = HiveDb::open(dir.path()).await.unwrap();
+        db.insert(COL_TASKS, "t1", json!({"id": "t1", "status": "pending"})).await.unwrap();
+        let queue = Arc::new(DurableQueue::new(db.clone()));
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let log = heard.clone();
+        queue.register_terminal_hook(Arc::new(move |p, r| log.lock().unwrap().push((p, r))));
+        Bed { db, queue, heard, _dir: dir }
+    }
+
+    impl Bed {
+        fn pool<F>(&self, outcome: F) -> (WorkerPool, Arc<AtomicUsize>)
+        where
+            F: Fn() -> JobOutcome + Send + Sync + 'static,
+        {
+            let runs = Arc::new(AtomicUsize::new(0));
+            let (count, outcome) = (runs.clone(), Arc::new(outcome));
+            let mut pool = self.queue.pool().unwrap();
+            pool.register("worker_task", move |_: Job, _: CancellationToken| {
+                count.fetch_add(1, Ordering::SeqCst);
+                let outcome = outcome.clone();
+                async move { Ok(outcome()) }
+            })
+            .unwrap();
+            (pool, runs)
+        }
+        async fn put(&self) -> String {
+            self.queue.enqueue("task:t1", "worker_task", json!({"taskId": "t1"})).await.unwrap()
+        }
+        async fn task(&self) -> Value {
+            self.db.get(COL_TASKS, "t1").await.unwrap()
+        }
+        fn heard(&self) -> Vec<Value> {
+            self.heard.lock().unwrap().iter().map(|(p, r)| json!([p["taskId"], r["status"]])).collect()
+        }
+        /// Deja un trabajo a medias como lo haría una caída: nadie renueva ni cierra.
+        async fn crash(&self) {
+            self.put().await;
+            let mut pool = self.queue.pool().unwrap();
+            let (started, mut wait) = tokio::sync::mpsc::channel(1);
+            pool.register("worker_task", move |_: Job, _: CancellationToken| {
+                let started = started.clone();
+                async move {
+                    started.send(()).await.unwrap();
+                    std::future::pending::<hive_agent_core::Result<JobOutcome>>().await
+                }
+            })
+            .unwrap();
+            let queue = self.queue.clone();
+            let run = tokio::spawn(async move { queue.work(&pool).await });
+            wait.recv().await.unwrap();
+            run.abort();
+            tokio::time::sleep(Duration::from_millis(450)).await;
+        }
+    }
+
+    fn completed() -> JobOutcome {
+        JobOutcome::Completed { result: json!({"status": "completed"}) }
+    }
+
+    #[tokio::test]
+    async fn runs_once_and_reports_success_and_failure() {
+        let bed = bed().await;
+        let id = bed.put().await;
+        assert_eq!(bed.queue.in_flight().await.unwrap(), 1);
+        let (pool, runs) = bed.pool(completed);
+        assert!(bed.queue.work(&pool).await.unwrap());
+        assert!(!bed.queue.work(&pool).await.unwrap());
+        assert_eq!(bed.queue.job(&id).await.unwrap().unwrap().status, JobStatus::Completed);
+
+        // Un fallo definitivo también avisa: antes el coordinador se quedaba esperando.
+        bed.put().await;
+        let (pool, failed) = bed.pool(|| JobOutcome::Failed { error: "sin modelo".into(), retryable: false });
+        assert!(bed.queue.work(&pool).await.unwrap());
+        assert!(!bed.queue.work(&pool).await.unwrap());
+        assert_eq!((runs.load(Ordering::SeqCst), failed.load(Ordering::SeqCst)), (1, 1));
+        assert_eq!(bed.heard(), [json!(["t1", "completed"]), json!(["t1", "failed"])]);
+        assert_eq!(bed.queue.in_flight().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn interrupted_work_waits_for_the_operator() {
+        let bed = bed().await;
+        bed.crash().await;
+        let (pool, runs) = bed.pool(completed);
+        for _ in 0..4 {
+            bed.queue.work(&pool).await.unwrap();
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "se repitió sola");
+        assert_eq!(bed.task().await["status"], TASK_INTERRUPTED);
+        assert!(bed.heard().is_empty());
+
+        // No bloquea a las demás.
+        bed.db.insert(COL_TASKS, "t2", json!({"id": "t2", "status": "pending"})).await.unwrap();
+        bed.queue.enqueue("task:t2", "worker_task", json!({"taskId": "t2"})).await.unwrap();
+        assert!(bed.queue.work(&pool).await.unwrap());
+
+        bed.queue.retry_interrupted("t1").await.unwrap();
+        assert_eq!(bed.task().await["status"], "pending");
+        assert!(bed.task().await[HELD_JOB].is_null());
+        assert!(bed.queue.work(&pool).await.unwrap());
+        assert_eq!(bed.heard(), [json!(["t2", "completed"]), json!(["t1", "completed"])]);
+        assert!(bed.queue.retry_interrupted("t1").await.is_err(), "ya no está interrumpida");
+    }
+
+    #[tokio::test]
+    async fn discarding_tells_the_coordinator() {
+        let bed = bed().await;
+        bed.crash().await;
+        let (pool, runs) = bed.pool(completed);
+        for _ in 0..3 {
+            bed.queue.work(&pool).await.unwrap();
+        }
+        bed.queue.discard_interrupted("t1").await.unwrap();
+        assert_eq!(bed.task().await["status"], "failed");
+        assert_eq!(bed.heard(), [json!(["t1", "failed"])]);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_delivery_already_written_is_not_held() {
+        let bed = bed().await;
+        bed.crash().await;
+        bed.db.insert(COL_TASKS, "t1", json!({"id": "t1", "status": "completed"})).await.unwrap();
+        let (pool, _) = bed.pool(completed);
+        for _ in 0..3 {
+            bed.queue.work(&pool).await.unwrap();
+        }
+        assert_eq!(bed.task().await["status"], "completed");
+        assert_eq!(bed.heard(), [json!(["t1", "completed"])]);
+    }
+
+    #[tokio::test]
+    async fn imports_the_previous_queue_once() {
+        let bed = bed().await;
+        for id in ["t2", "t3"] {
+            bed.db.insert(COL_TASKS, id, json!({"id": id, "status": "pending"})).await.unwrap();
+        }
+        let job = |task: &str, status: &str, attempts: u32| json!({"lane": format!("task:{task}"), "type": "worker_task",
+            "status": status, "attempts": attempts, "payload_json": {"taskId": task}});
+        for (id, doc) in [
+            ("a", job("t1", "pending", 0)),
+            ("b", job("t2", "running", 1)),
+            ("c", job("t3", "pending", 2)),
+            ("d", job("t4", "completed", 1)),
+        ] {
+            bed.db.insert(COL_JOBS, id, doc).await.unwrap();
+        }
+        assert_eq!(bed.queue.in_flight().await.unwrap(), 1);
+        let again = DurableQueue::new(bed.db.clone());
+        assert_eq!(again.in_flight().await.unwrap(), 1, "importado dos veces");
+
+        let mut statuses = Vec::new();
+        for id in ["a", "b", "c", "d"] {
+            statuses.push(bed.db.get(COL_JOBS, id).await.unwrap()["status"].clone());
+        }
+        assert_eq!(statuses, ["migrated", "interrupted", "interrupted", "completed"]);
+        for id in ["t2", "t3"] {
+            assert_eq!(bed.db.get(COL_TASKS, id).await.unwrap()["status"], TASK_INTERRUPTED);
+        }
+        let (pool, runs) = bed.pool(completed);
+        while bed.queue.work(&pool).await.unwrap() {}
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert_eq!(bed.heard(), [json!(["t1", "completed"])]);
     }
 }

@@ -1239,6 +1239,7 @@ dependencies = [
  "chrono",
  "directories",
  "futures",
+ "hive-agent-core",
  "hivecyber-mcp",
  "hivecyber-providers",
  "hivecyber-skills",

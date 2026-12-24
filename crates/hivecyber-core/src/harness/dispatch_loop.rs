@@ -1,5 +1,6 @@
 use anyhow::Result;
-use std::collections::HashMap;
+use hive_agent_core::harness::{Job, JobOutcome, WorkerPool};
+use hive_agent_core::provider::CancellationToken;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
@@ -7,7 +8,10 @@ use tracing::{info, warn};
 use crate::store::HiveDb;
 use crate::store::collections::COL_TASKS;
 use crate::config::Config;
-use crate::harness::{DurableQueue, executors::{WorkerTaskExecutor, JobExecutor, ExecutorResult}};
+use crate::harness::{DurableQueue, executors::{WorkerTaskExecutor, JobExecutor}};
+
+const MAINTENANCE_TICK: std::time::Duration = std::time::Duration::from_secs(10);
+const DISPATCH_TICK: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Task statuses reaping treats as terminal — no further tool execution will
 /// touch that task's scratch dir. `acceptance_pending`/`acceptance_unchecked`
@@ -18,7 +22,7 @@ pub struct DispatchLoop {
     db: HiveDb,
     config: Config,
     queue: Arc<DurableQueue>,
-    executors: HashMap<String, Arc<dyn JobExecutor>>,
+    executor: Arc<dyn JobExecutor>,
     running: Arc<Mutex<bool>>,
     security: Arc<hivecyber_tools::SecurityContext>,
     mcp: Option<crate::agent::mcp_integration::SharedMcp>,
@@ -29,29 +33,27 @@ impl DispatchLoop {
         let queue = Arc::new(DurableQueue::new(db.clone()));
         let security = Arc::new(hivecyber_tools::SecurityContext::default());
 
-        let mut loop_ = DispatchLoop {
+        let executor = Arc::new(WorkerTaskExecutor::new(db.clone(), config.clone()));
+        DispatchLoop {
             db,
             config,
             queue,
-            executors: HashMap::new(),
+            executor,
             running: Arc::new(Mutex::new(false)),
             security,
             mcp: None,
-        };
-        loop_.rebuild_worker_executor();
-        loop_
+        }
     }
 
     /// Rebuild the `worker_task` executor from the current security + MCP so the
     /// builder setters compose (order-independent) instead of overwriting each
     /// other's configuration.
     fn rebuild_worker_executor(&mut self) {
-        let worker_exec = Arc::new(
+        self.executor = Arc::new(
             WorkerTaskExecutor::new(self.db.clone(), self.config.clone())
                 .with_security(self.security.clone())
                 .with_mcp(self.mcp.clone()),
         );
-        self.executors.insert("worker_task".to_string(), worker_exec);
     }
 
     pub fn with_security(mut self, security: Arc<hivecyber_tools::SecurityContext>) -> Self {
@@ -68,68 +70,6 @@ impl DispatchLoop {
 
     pub fn queue(&self) -> Arc<DurableQueue> {
         self.queue.clone()
-    }
-
-    pub async fn dispatch_all_pending(&self) -> Result<Vec<(String, ExecutorResult)>> {
-        let lanes = self.queue.list_lanes().await;
-        let mut results = Vec::new();
-
-        for lane in lanes {
-            let pending = self.queue.find_pending_by_lane(&lane).await;
-            for (job_id, job_type, payload) in pending {
-                let running = *self.running.lock().await;
-                if !running {
-                    break;
-                }
-
-                let executor = self.executors.get(&job_type);
-                if executor.is_none() {
-                    warn!("no executor for job type '{}', skipping {}", job_type, job_id);
-                    continue;
-                }
-
-                match self.queue.claim_job(&job_id).await {
-                    Ok(job) => {
-                        info!("dispatching job {} type={} lane={}", job_id, job_type, lane);
-                        let executor = executor.unwrap();
-                        let exec_result = executor.execute(&job_id, &payload).await;
-
-                        match exec_result {
-                            Ok(er) => {
-                                if er.ok {
-                                    self.queue.complete_job(&job_id, er.result.clone()).await?;
-                                } else {
-                                    if er.retryable {
-                                        self.queue.fail_job(&job_id, "retryable failure").await?;
-                                    } else {
-                                        self.queue.complete_job(&job_id, er.result.clone()).await?;
-                                    }
-                                }
-                                results.push((job_id, er));
-                            }
-                            Err(e) => {
-                                warn!("executor error for job {}: {}", job_id, e);
-                                self.queue.fail_job(&job_id, &e.to_string()).await?;
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        warn!("claim failed for {}: {}", job_id, e);
-                    }
-                }
-            }
-        }
-
-        Ok(results)
-    }
-
-    pub async fn run_maintenance(&self) -> Result<()> {
-        let expired = self.queue.check_expired_leases().await?;
-        if !expired.is_empty() {
-            info!("maintenance: {} expired leases reclaimed", expired.len());
-        }
-        self.reap_scratch_dirs().await;
-        Ok(())
     }
 
     /// Delete `$HIVECYBER_HOME/scratch/<task_id>/` for tasks that reached a
@@ -185,38 +125,75 @@ impl DispatchLoop {
         }
     }
 
+    fn pool(&self) -> Result<WorkerPool> {
+        let mut pool = self.queue.pool()?;
+        let (db, executor) = (self.db.clone(), self.executor.clone());
+        pool.register("worker_task", move |job: Job, cancel: CancellationToken| {
+            let (db, executor) = (db.clone(), executor.clone());
+            async move {
+                let payload = &job.input.payload;
+                info!("dispatching job {} lane={}", job.id, job.input.lane);
+                let ended = tokio::select! {
+                    ended = executor.execute(&job.id, payload) => ended,
+                    // Soltar la ejecución termina también lo que la tool tuviera en marcha.
+                    _ = cancel.cancelled() => return Ok(JobOutcome::Cancelled),
+                };
+                Ok(match ended {
+                    // La entrega completa está en la tarea; en la cola basta el desenlace.
+                    Ok(result) => JobOutcome::Completed {
+                        result: serde_json::json!({"status": result["status"], "tool_calls": result["tool_calls"]}),
+                    },
+                    Err(e) => {
+                        let error: String = e.to_string().chars().take(1000).collect();
+                        warn!("executor error for job {}: {}", job.id, error);
+                        fail_task(&db, payload, &error).await;
+                        JobOutcome::Failed { error, retryable: false }
+                    }
+                })
+            }
+        })?;
+        Ok(pool)
+    }
+
     pub async fn start(self: Arc<Self>) {
-        let running = self.running.clone();
-        *running.lock().await = true;
-
-        let q = self.clone();
+        *self.running.lock().await = true;
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(tokio::time::Duration::from_millis(crate::harness::durable_queue::MAINTENANCE_TICK_MS));
-            let mut dispatch_tick = tokio::time::interval(tokio::time::Duration::from_millis(500));
-
-            loop {
-                let is_running = *running.lock().await;
-                if !is_running {
-                    break;
+            let pool = match self.pool() {
+                Ok(pool) => pool,
+                Err(e) => {
+                    tracing::error!("worker pool: {}", e);
+                    return;
                 }
-
-                tokio::select! {
-                    _ = tick.tick() => {
-                        if let Err(e) = q.run_maintenance().await {
-                            warn!("maintenance error: {}", e);
-                        }
-                    }
-                    _ = dispatch_tick.tick() => {
-                        if let Err(e) = q.dispatch_all_pending().await {
-                            warn!("dispatch error: {}", e);
-                        }
-                    }
+            };
+            let mut maintained: Option<tokio::time::Instant> = None;
+            while *self.running.lock().await {
+                if maintained.is_none_or(|t| t.elapsed() >= MAINTENANCE_TICK) {
+                    self.reap_scratch_dirs().await;
+                    maintained = Some(tokio::time::Instant::now());
                 }
+                match self.queue.work(&pool).await {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(e) => warn!("dispatch error: {}", e),
+                }
+                tokio::time::sleep(DISPATCH_TICK).await;
             }
         });
     }
 
     pub async fn stop(&self) {
         *self.running.lock().await = false;
+    }
+}
+
+/// Deja escrito por qué no hubo entrega: es lo que leerá el coordinador.
+async fn fail_task(db: &HiveDb, payload: &serde_json::Value, error: &str) {
+    let Some(task_id) = payload["taskId"].as_str() else { return };
+    let Some(mut task) = db.get(COL_TASKS, task_id).await else { return };
+    task["status"] = "failed".into();
+    task["delivery"] = serde_json::json!({ "content": format!("El worker no pudo terminar la tarea: {error}") });
+    task["updated_at"] = chrono::Utc::now().to_rfc3339().into();
+    if let Err(e) = db.insert(COL_TASKS, task_id, task).await {
+        warn!("task {} not marked as failed: {}", task_id, e);
     }
 }

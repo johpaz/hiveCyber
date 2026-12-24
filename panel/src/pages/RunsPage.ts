@@ -28,7 +28,7 @@ export class RunsPage extends View<RunsData> {
         </form>
         <table><thead><tr><th>Run</th><th>Agente</th><th>Tipo</th><th>Estado</th><th>Uso</th><th></th></tr></thead><tbody class="runs"></tbody></table>
         <h3>Tareas delegadas</h3>
-        <table><thead><tr><th>Tarea</th><th>Worker</th><th>Estado</th><th>Descripción</th></tr></thead><tbody class="tasks"></tbody></table>
+        <table><thead><tr><th>Tarea</th><th>Worker</th><th>Estado</th><th>Descripción</th><th></th></tr></thead><tbody class="tasks"></tbody></table>
       </section>
     `;
   }
@@ -41,7 +41,7 @@ export class RunsPage extends View<RunsData> {
       void this.launch();
     };
     this.stop = streamEvents((ev) => {
-      if (ev.type === 'run') this.schedule();
+      if (ev.type === 'run' || ev.type === 'task') this.schedule();
     });
   }
 
@@ -94,9 +94,30 @@ export class RunsPage extends View<RunsData> {
       const tr = el('tr');
       const st = el('span', t.status, `pill ${t.status === 'completed' ? 'ok' : t.status === 'running' ? '' : 'bad'}`);
       const c3 = el('td'); c3.append(st);
-      tr.append(el('td', t.id.slice(0, 8), 'mono'), el('td', t.worker_id), c3, el('td', t.description ?? ''));
+      tr.append(el('td', t.id.slice(0, 8), 'mono'), el('td', t.worker_id), c3, el('td', t.description ?? ''), this.taskActions(t));
       return tr;
     }));
+  }
+
+  /** Una tarea interrumpida pudo tocar el objetivo: no se repite sin que el operador lo decida. */
+  private taskActions(t: TaskRow) {
+    const td = el('td');
+    if (t.status !== 'interrupted') return td;
+    const action = (label: string, path: string, question: string) => {
+      const b = Object.assign(el('button', label), { type: 'button' });
+      b.onclick = async () => {
+        if (!confirm(question)) return;
+        b.disabled = true;
+        try { await api(`/tasks/${encodeURIComponent(t.id)}/${path}`, { method: 'POST' }); } catch (e) { this.note((e as Error).message, true); }
+        this.schedule();
+      };
+      return b;
+    };
+    td.append(
+      action('Relanzar', 'retry', 'La tarea se interrumpió a medias y pudo enviar peticiones al objetivo. ¿Repetirla desde el principio?'),
+      action('Descartar', 'discard', '¿Darla por fallida y avisar al coordinador?'),
+    );
+    return td;
   }
 
   private runRow(r: Run) {

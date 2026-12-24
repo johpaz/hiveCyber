@@ -89,6 +89,13 @@ impl ToolMiddleware {
     ) -> ToolBatchResult {
         let start = Instant::now();
         let target = extract_target(tool_name, &args);
+        // Si cancelan la llamada a medias, el intento se audita igual.
+        let mut attempt = Attempt {
+            db: Some(self.db.clone()),
+            tool: tool_name.to_string(),
+            target: target.clone().unwrap_or_else(|| "unknown".into()),
+            ctx: ctx.clone(),
+        };
 
         // Policy gate: prohibited activities, human approval, and HTTP
         // host/path/method scope are enforced BEFORE any execution. A rejection
@@ -166,10 +173,7 @@ impl ToolMiddleware {
 
         // Invariant: every attempt is audited. Fail closed if the audit chain
         // cannot be extended — the operation is treated as failed.
-        if let Err(e) = self
-            .audit(ctx, tool_name, target.as_deref().unwrap_or("unknown"), &outcome)
-            .await
-        {
+        if let Err(e) = attempt.audit(&outcome).await {
             tracing::error!("audit log write failed for tool '{}': {}", tool_name, e);
             return ToolBatchResult {
                 tool_name: tool_name.to_string(),
@@ -221,34 +225,44 @@ impl ToolMiddleware {
         }
         pending
     }
+}
 
-    async fn audit(
-        &self,
-        ctx: &AuditCtx,
-        tool_name: &str,
-        target: &str,
-        outcome: &ToolOutcome,
-    ) -> Result<()> {
-        // Atomic read-head + append under the global audit lock, so concurrent
-        // tool executions can never fork the tamper-evident chain.
-        let _new = audit::append_audit(
-            &self.db,
-            tool_name,
-            target,
-            &ctx.worker,
-            &ctx.run_id,
-            &ctx.operator_id,
-        )
-        .await?;
+/// Un intento de llamada a una tool. Se audita al terminar o, si la tarea se cancela, al soltarlo.
+struct Attempt {
+    /// `None` cuando ya está en manos de `append`.
+    db: Option<HiveDb>,
+    tool: String,
+    target: String,
+    ctx: AuditCtx,
+}
+
+impl Attempt {
+    /// En tarea aparte: una cancelación a mitad no puede dejar la entrada sin escribir ni
+    /// duplicarla. Atomic read-head + append under the global audit lock, so concurrent tool
+    /// executions can never fork the tamper-evident chain.
+    fn append(&mut self) -> Option<tokio::task::JoinHandle<Result<String>>> {
+        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let db = self.db.take()?;
+        let (tool, target, ctx) = (self.tool.clone(), self.target.clone(), self.ctx.clone());
+        Some(runtime.spawn(async move {
+            audit::append_audit(&db, &tool, &target, &ctx.worker, &ctx.run_id, &ctx.operator_id).await
+        }))
+    }
+
+    async fn audit(&mut self, outcome: &ToolOutcome) -> Result<()> {
+        let append = self.append().ok_or_else(|| anyhow::anyhow!("sin runtime para auditar"))?;
+        append.await??;
         tracing::debug!(
             "audited tool={} target={} worker={} run={} ok={}",
-            tool_name,
-            target,
-            ctx.worker,
-            ctx.run_id,
-            outcome.success
+            self.tool, self.target, self.ctx.worker, self.ctx.run_id, outcome.success
         );
         Ok(())
+    }
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        self.append();
     }
 }
 

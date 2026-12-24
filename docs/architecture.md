@@ -67,8 +67,8 @@ Document store propio en Rust:
 
 ### Harness durable (`crates/hivecyber-core/src/harness/`)
 
-- `DurableQueue`: enqueue/claim/complete/fail/cancel con OCC + leases
-- `DispatchLoop`: background loop que procesa jobs encolados cada 500ms + maintenance cada 10s
+- `DurableQueue`: cola durable del SDK (`hive-agent-core`); lo interrumpido espera al operador
+- `DispatchLoop`: background loop que ejecuta los trabajos encolados (`WorkerPool` del SDK) + maintenance cada 10s
 - `WorkerTaskExecutor`: ejecuta `worker_task` jobs expandiendo tool_allowlist + runAgentIsolated + acceptance checks + increment_helpful/harmful
 - `DelegationGroupManager`: tracking de tasks por turn_id, reinyeccion de turno `[Sistema]` al coordinador
 

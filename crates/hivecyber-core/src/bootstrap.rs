@@ -103,7 +103,7 @@ pub fn install_terminal_hook(
     let db_outer = db.clone();
     let queue_hook = queue.clone();
     let active_hook = active.clone();
-    queue.register_terminal_hook(Arc::new(move |job_id, result| {
+    queue.register_terminal_hook(Arc::new(move |payload, result| {
         *pending_checks_outer.lock().unwrap() += 1;
         let db = db_outer.clone();
         let config = config.clone();
@@ -123,7 +123,7 @@ pub fn install_terminal_hook(
                 group_manager,
                 processed,
                 active,
-                job_id,
+                payload,
                 result,
                 mcp,
             )
@@ -145,27 +145,15 @@ pub async fn handle_job_completion(
     group_manager: Arc<crate::harness::delegation_groups::DelegationGroupManager>,
     processed: Arc<tokio::sync::Mutex<HashSet<String>>>,
     active: Arc<tokio::sync::Mutex<u32>>,
-    job_id: String,
+    payload: serde_json::Value,
     result: serde_json::Value,
     mcp: Option<crate::agent::mcp_integration::SharedMcp>,
 ) {
     use crate::agent::loop_runner::AgentLoopOptions;
-    use crate::store::collections::{COL_DELEGATION_GROUPS, COL_JOBS, COL_TASKS};
+    use crate::store::collections::{COL_DELEGATION_GROUPS, COL_TASKS};
 
-    let job = db.get(COL_JOBS, &job_id).await;
-    let task_id = job
-        .as_ref()
-        .and_then(|j| j.get("payload_json"))
-        .and_then(|p| p.get("taskId"))
-        .and_then(|t| t.as_str())
-        .map(|s| s.to_string());
-    let thread_id = job
-        .as_ref()
-        .and_then(|j| j.get("payload_json"))
-        .and_then(|p| p.get("originThreadId"))
-        .and_then(|t| t.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_default();
+    let task_id = payload["taskId"].as_str().map(str::to_owned);
+    let thread_id = payload["originThreadId"].as_str().unwrap_or_default().to_string();
 
     let Some(task_id) = task_id else {
         return;

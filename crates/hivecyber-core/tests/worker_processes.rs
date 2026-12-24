@@ -35,7 +35,7 @@ async fn nothing_started_in_the_sandbox_outlives_the_call() {
     let db = HiveDb::open(dir.path()).await.unwrap();
     let security = Arc::new(SecurityContext { unsafe_mode: true, allow_cli_exec: true, ..Default::default() });
     let tool = ToolRegistry::create_with_security(security.clone()).get("cli_exec").unwrap().clone();
-    let mw = Arc::new(ToolMiddleware::new(db, security));
+    let mw = Arc::new(ToolMiddleware::new(db.clone(), security));
     let call = |command: String, secs: u64| {
         let (mw, tool) = (mw.clone(), tool.clone());
         async move {
@@ -65,4 +65,15 @@ async fn nothing_started_in_the_sandbox_outlives_the_call() {
     assert!(until(&m, true).await, "el comando no llegó a arrancar");
     run.abort();
     assert!(until(&m, false).await, "vivo tras cancelar");
+
+    // Las tres llamadas quedan auditadas, también la cancelada, y una sola vez.
+    let log = hivecyber_core::store::collections::COL_AUDIT_LOG;
+    for _ in 0..50 {
+        if db.count(log).await == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(db.count(log).await, 3);
 }
