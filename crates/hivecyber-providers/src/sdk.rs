@@ -22,7 +22,7 @@ use crate::traits::*;
 const DEFAULT_MAX_TOKENS: u64 = 8192;
 const TIMEOUT_MS: u64 = 300_000;
 /// Un Ollama local puede tardar bastante más (carga del modelo incluida).
-const OLLAMA_TIMEOUT_MS: u64 = 900_000;
+const OWN_SERVER_TIMEOUT_MS: u64 = 900_000;
 const OLLAMA_NUM_CTX: u64 = 16_384;
 
 pub struct SdkProvider {
@@ -124,7 +124,7 @@ pub(crate) fn sdk_config(id: &str, api_key: &str, model: &str, base_url: &str) -
             config["kind"] = json!("ollama");
             config["base_url"] = json!(format!("{base}/api"));
             config["num_ctx"] = json!(OLLAMA_NUM_CTX);
-            config["timeout_ms"] = json!(OLLAMA_TIMEOUT_MS);
+            config["timeout_ms"] = json!(OWN_SERVER_TIMEOUT_MS);
         }
         _ => {
             // El SDK solo conoce `hiveagents`; la API de ciberseguridad habla igual.
@@ -133,6 +133,10 @@ pub(crate) fn sdk_config(id: &str, api_key: &str, model: &str, base_url: &str) -
             if id != "openai" {
                 // Los compatibles no siempre conocen `max_completion_tokens`.
                 config["output_token_parameter"] = json!("max_tokens");
+            }
+            if is_hiveagents(id) {
+                // Con contextos largos, leer el prompt de cero supera los 5 minutos.
+                config["timeout_ms"] = json!(OWN_SERVER_TIMEOUT_MS);
             }
             if is_local(base_url) || is_hiveagents(id) {
                 // Los Qwen de llama-server gastan el turno razonando si no se les apaga.
@@ -225,7 +229,34 @@ struct Partial {
     output_tokens: u64,
 }
 
+/// Un mismo carácter repetido tantas veces al final de la respuesta es un modelo degenerado, que
+/// seguiría así hasta agotar el límite de salida (minutos). En los argumentos de una tool el umbral
+/// es mayor: ahí un relleno largo puede ser intencionado.
+const MAX_REPEATED_TEXT: usize = 600;
+const MAX_REPEATED_ARGUMENTS: usize = 4_000;
+
+fn is_repeating(s: &str, limit: usize) -> bool {
+    let mut tail = s.chars().rev();
+    tail.next().is_some_and(|last| tail.take(limit - 1).take_while(|c| *c == last).count() == limit - 1)
+}
+
 impl Partial {
+    fn degenerated(&self) -> bool {
+        is_repeating(&self.text, MAX_REPEATED_TEXT)
+            || is_repeating(&self.reasoning, MAX_REPEATED_TEXT)
+            || self.calls.values().any(|c| is_repeating(&c.arguments, MAX_REPEATED_ARGUMENTS))
+    }
+
+    /// Lo aprovechable de una respuesta degenerada: el texto sin la repetición, y ninguna tool.
+    fn without_repetition(mut self) -> LlmResponse {
+        if is_repeating(&self.text, MAX_REPEATED_TEXT) {
+            let last = self.text.chars().next_back().unwrap_or_default();
+            self.text.truncate(self.text.trim_end_matches(last).len());
+        }
+        self.text.push_str("\n[Respuesta cortada: el modelo empezó a repetir el mismo carácter.]");
+        response(self.text, "", vec![], None, "length", (self.input_tokens, self.output_tokens))
+    }
+
     fn is_empty(&self) -> bool {
         self.text.is_empty() && self.reasoning.is_empty() && self.calls.is_empty()
     }
@@ -342,7 +373,19 @@ impl LlmProvider for SdkProvider {
         let mut streaming = !self.no_stream.load(Ordering::Relaxed);
         let mut stream = provider.start(request.clone(), streaming);
         let mut partial = Partial::default();
+        let mut retried = false;
         loop {
+            if partial.degenerated() {
+                tracing::warn!("{} ({}): el modelo repite el mismo carácter; reintento: {}", self.id, self.model, !retried);
+                if retried {
+                    return Ok(partial.without_repetition());
+                }
+                // Aún no se ha ejecutado nada: se corta la respuesta y se pide otra, una sola vez.
+                retried = true;
+                drop(stream);
+                partial = Partial::default();
+                stream = provider.start(request.clone(), streaming);
+            }
             match stream.next().await {
                 Ok(Some(ModelEvent::TextDelta { text })) => partial.text.push_str(&text),
                 Ok(Some(ModelEvent::ReasoningDelta { text })) => partial.reasoning.push_str(&text),

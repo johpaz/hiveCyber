@@ -171,10 +171,19 @@ async fn web_request_needs_an_explicit_method_path_and_policy() {
 async fn web_request_sends_json_with_session_headers_and_stops_at_redirects() {
     use std::os::unix::fs::PermissionsExt;
     let (base, seen) = write_server().await;
+    // `localhost`: HIVECYBER_HOME es de todo el proceso y las demás pruebas usan 127.0.0.1.
+    let base = base.replace("127.0.0.1", "localhost");
+    let write_security = |methods: &[&str]| {
+        let mut sec = write_security(methods);
+        let mut policy = (**sec.engagement_policy.as_ref().unwrap()).clone();
+        policy.targets[0].host = "localhost".into();
+        sec.engagement_policy = Some(Arc::new(policy));
+        sec
+    };
     let home = std::env::temp_dir().join(format!("hc-sesion-{}", std::process::id()));
     std::fs::create_dir_all(home.join("sessions")).unwrap();
     std::env::set_var("HIVECYBER_HOME", &home);
-    for (name, host) in [("ana", "127.0.0.1"), ("ajena", "otro.example")] {
+    for (name, host) in [("ana", "localhost"), ("ajena", "otro.example")] {
         let f = home.join(format!("sessions/{name}.json"));
         std::fs::write(&f, serde_json::json!({"hosts": [host], "cookie": "T=galleta", "headers": {"X-CSRF-Token": "ficha"}}).to_string()).unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -194,10 +203,23 @@ async fn web_request_sends_json_with_session_headers_and_stops_at_redirects() {
     assert_eq!((r["status"].as_u64(), r["location"].as_str()), (Some(307), Some("/api/otro")));
 
     assert_eq!(r["session"], "ana");
-    // Olvidar la sesión se dice, y solo se ofrecen las que valen para este host.
-    let r = write(write_security(&["GET", "POST"]), serde_json::json!({"url": format!("{base}/api/x"), "method": "POST"})).await;
+    // Olvidar la sesión no envía nada, y solo se ofrecen las que valen para este host.
+    let bare = serde_json::json!({"url": format!("{base}/api/x"), "method": "POST"});
+    for args in [bare.clone(), serde_json::json!({"url": bare["url"], "method": "POST", "session": ""})] {
+        let r = write(write_security(&["POST"]), args).await;
+        assert_eq!(r["error"], "session_required");
+        assert!(r["message"].as_str().unwrap().contains("estos: ana;"), "{r}");
+    }
+    let reads = ToolRegistry::create_with_security(Arc::new(write_security(&["GET"])));
+    for tool in ["web_fetch", "web_head"] {
+        let r = reads.get(tool).unwrap().execute(serde_json::json!({"url": bare["url"]})).await.unwrap();
+        assert_eq!(r["error"], "session_required", "{tool}");
+    }
+    assert_eq!(seen.lock().unwrap().len(), 2, "sin sesión no sale nada");
+
+    // Probar sin identificarse sigue siendo posible, si se pide.
+    let r = write(write_security(&["POST"]), serde_json::json!({"url": bare["url"], "method": "POST", "session": "anonymous"})).await;
     assert_eq!((r["status"].as_u64(), &r["session"]), (Some(401), &serde_json::Value::Null));
-    assert!(r["hint"].as_str().unwrap().ends_with(": ana"), "{r}");
 
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 3, "la redirección no se sigue");

@@ -30,3 +30,9 @@ Los reportes quedan en borrador: los revisa y los envía una persona.
   Mattermost da por defecto a los miembros y se puede quitar: el programa no lo acepta.
 - Igual con quitar a alguien de un canal público (`manage_public_channel_members`).
 - Un borrador puede desaparecer tras el primer arranque: lo borra la tarea `delete_orphan_drafts_migration`.
+
+## Misión de mensajes y canales privados, repetida (2026-12-28, Mattermost 12.2.1, Qwen4 Q6)
+- Dos pasadas completas, sin fallos ni lecturas indebidas (`check.py`: 0).
+- Primera: 81 peticiones, todas con sesión. En el informe final el modelo repitió `/` hasta agotar la salida (casi 8 min);
+  el cliente ahora lo corta y reintenta.
+- Segunda: 163 s, pero 25 de 44 peticiones sin el parámetro `session` (401), que no prueban nada.

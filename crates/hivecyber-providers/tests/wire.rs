@@ -368,3 +368,39 @@ async fn hiveagents_cyber_keeps_its_path_and_turns_thinking_off() {
     assert_eq!(s.path, "/cyber/v1/chat/completions");
     assert_eq!(s.body["chat_template_kwargs"]["enable_thinking"], false);
 }
+
+/// Un modelo que repite el mismo carácter se corta y se pide otra vez; si insiste, se conserva lo útil.
+#[tokio::test]
+async fn degenerate_repetition_is_cut_and_retried_once() {
+    let broken = || {
+        let mut events = vec![delta(json!({"content":"informe"}), None)];
+        events.extend((0..900).map(|_| delta(json!({"content":"/"}), None)));
+        (200, SSE, sse(&events, false))
+    };
+    let good = (200, SSE, sse(&[delta(json!({"content":"informe completo"}), Some("stop"))], true));
+    let (url, mut seen) = server(vec![broken(), good]).await;
+    let r = call("hiveagents", format!("{url}/v1"), &request(vec![user("a")])).await.unwrap();
+    assert_eq!(r.content_text().as_deref(), Some("informe completo"));
+    assert_eq!(seen.recv().await.unwrap().body, seen.recv().await.unwrap().body);
+
+    let (url, _seen) = server(vec![broken(), broken()]).await;
+    let r = call("hiveagents", format!("{url}/v1"), &request(vec![user("a")])).await.unwrap();
+    let text = r.content_text().unwrap();
+    assert!(text.starts_with("informe\n[Respuesta cortada"), "{text}");
+    assert_eq!(r.stop_reason, "length");
+}
+
+/// Una línea separadora larga o un relleno en los argumentos de una tool son normales.
+#[tokio::test]
+async fn ordinary_repetition_is_left_alone() {
+    let (line, padding) = ("-".repeat(300), "A".repeat(2000));
+    let args = json!({"target": padding}).to_string();
+    let (url, _seen) = server(vec![(200, SSE, sse(&[
+        delta(json!({"content": line}), None),
+        delta(json!({"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"nmap","arguments":args}}]}), None),
+        delta(json!({}), Some("tool_calls")),
+    ], true))]).await;
+    let r = call("hiveagents", format!("{url}/v1"), &request(vec![user("a")])).await.unwrap();
+    assert_eq!(r.content_text(), Some(line));
+    assert_eq!(r.tool_calls[0].arguments["target"], padding);
+}

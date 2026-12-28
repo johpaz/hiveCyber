@@ -111,7 +111,7 @@ impl ProviderRegistry {
                 id: "hiveagents".into(),
                 // Servidor propio de modelos (llm-api).
                 base_url: "https://llm.hiveagents.io/v1".into(),
-                default_model: "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf".into(),
+                default_model: "Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf".into(),
                 api_key_env: "HIVEAGENTS_API_KEY".into(),
             },
             ProviderConfig {

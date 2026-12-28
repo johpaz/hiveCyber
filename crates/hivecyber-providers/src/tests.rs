@@ -284,6 +284,14 @@ fn test_call_request_construction() {
 }
 /// Sin esto un Qwen razona hasta agotar el tiempo de la petición, también en el servidor remoto.
 #[test]
+fn own_server_gets_time_to_read_a_long_context() {
+    let timeout = |id| crate::sdk::sdk_config(id, "k", "m", "https://x.example/v1")["timeout_ms"].clone();
+    assert_eq!(timeout("hiveagents"), 900_000);
+    assert_eq!(timeout("hiveagents-cyber"), 900_000);
+    assert_eq!(timeout("openai"), 300_000);
+}
+
+#[test]
 fn hiveagents_turns_thinking_off_on_any_address() {
     let off = |id: &str, url: &str| {
         crate::sdk::sdk_config(id, "k", "m", url)["profile"]["thinking_kwargs"][0]["kwargs"]["enable_thinking"].clone()

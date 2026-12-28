@@ -32,7 +32,7 @@ scripts/gateway.sh start|stop|restart|status|token|logs
 ```
 - El home del gateway es `.hivecyber/gateway` (ignorado por git). Usa `HIVECYBER_GATEWAY_HOME`, **no** hereda
   un `HIVECYBER_HOME` exportado en tu shell. `stop` también cierra el navegador acotado, que sobrevive al gateway.
-- Cambiar de modelo y contexto: `POST /api/providers/:id/load-model` acepta `{"model": "...", "ctx": 50000}`.
+- Cambiar de modelo y contexto: `POST /api/providers/:id/load-model` acepta `{"model": "...", "ctx": 500000}`. Sin `ctx` usa el del catálogo.
 
 ## Programa con reglas propias (flujo)
 1. Lee el brief y crea `engagements/<programa>/engagement-policy.json` (parte de `_template`).
@@ -49,6 +49,8 @@ servidores listados como `SCOPE_ENFORCING_SERVERS` en `mcp_integration.rs` está
 ## Sesión del operador para `web_fetch` / `web_head`
 Perfil opcional `session: "<nombre>"`: la cookie se lee de `$HIVECYBER_HOME/sessions/<nombre>.json`
 (`{"hosts":[...],"cookie":"..."}`, permisos 0600), solo se envía a hosts listados que además estén en alcance, y nunca se registra.
+Si hay perfiles para el sitio, `session` es obligatoria (también en `web_request`): sin ella la petición no sale y devuelve
+`session_required`. Para probar sin identificarse se pide `session: "anonymous"`.
 
 ## `web_request`: enviar cambios
 POST, PUT, PATCH y DELETE con cuerpo JSON (máx. 64 KB). Exige una política activa cuya regla **nombre el método**

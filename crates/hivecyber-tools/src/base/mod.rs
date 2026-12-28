@@ -500,7 +500,7 @@ impl Tool for WebFetch {
     fn parameters(&self) -> ToolSchema {
         let mut props = HashMap::new();
         props.insert("url".into(), json!({"type": "string"}));
-        props.insert("session".into(), json!({"type": "string", "description": "Perfil de sesión autorizado (cookie guardada por el operador); opcional"}));
+        props.insert("session".into(), json!({"type": "string", "description": SESSION_HELP}));
         props.insert("format".into(), json!({"type": "string", "default": "text", "enum": ["text", "html"]}));
         ToolSchema {
             schema_type: "object".into(),
@@ -513,6 +513,10 @@ impl Tool for WebFetch {
         let url = p.get("url").and_then(|v| v.as_str()).ok_or_else(|| anyhow!("url required"))?;
         let format = get_str(&p, "format", "text");
 
+        let session = match pick_session(&self.security, &p, url, "GET") {
+            Ok(s) => s,
+            Err(e) => return Ok(e),
+        };
         if let Err(e) = self.security.admit_web(url, "GET").await {
             return Ok(scope_denied(url, e));
         }
@@ -521,7 +525,7 @@ impl Tool for WebFetch {
         for (k, v) in self.security.required_headers() {
             req = req.header(k, v);
         }
-        if let Some(name) = p.get("session").and_then(|v| v.as_str()) {
+        if let Some(name) = session {
             match self.security.session_cookie(name, url) {
                 Ok(c) => req = req.header(reqwest::header::COOKIE, c),
                 Err(e) => return Ok(scope_denied(url, e)),
@@ -548,7 +552,7 @@ impl Tool for WebFetch {
             "content": truncated,
             "content_length": content_length,
         });
-        note_session(&self.security, &mut out, &p, url, status.as_u16());
+        out["session"] = json!(session);
         if incomplete {
             out["warning"] = json!("el servidor cortó la respuesta antes de lo anunciado: el contenido puede estar incompleto");
         }
@@ -582,16 +586,26 @@ async fn read_body(mut resp: reqwest::Response) -> Result<(String, bool)> {
     Ok((text, incomplete))
 }
 
-/// Deja claro con qué sesión salió la petición; si faltó y el servidor pidió identificarse, lo dice.
-fn note_session(security: &crate::registry::SecurityContext, out: &mut Value, p: &HashMap<String, Value>, url: &str, status: u16) {
-    match p.get("session").and_then(|v| v.as_str()) {
-        Some(name) => out["session"] = json!(name),
-        None => {
-            out["session"] = Value::Null;
-            let names = if status == 401 { security.sessions_for(url) } else { vec![] };
-            if !names.is_empty() {
-                out["hint"] = json!(format!("petición enviada SIN sesión. Repítela con el parámetro `session`: {}", names.join(", ")));
+/// Valor de `session` para pedir algo sin identificarse a propósito.
+const NO_SESSION: &str = "anonymous";
+const SESSION_HELP: &str = "Perfil de sesión guardado por el operador. Obligatorio si hay sesiones para ese sitio; usa \"anonymous\" para probar sin identificarte";
+
+/// Sesión con la que sale la petición. Si el operador guardó sesiones para este sitio, omitirla es
+/// un olvido del modelo: se rechaza antes de enviar nada, porque un 401 no prueba ningún permiso.
+fn pick_session<'a>(security: &crate::registry::SecurityContext, p: &'a HashMap<String, Value>, url: &str, method: &str) -> std::result::Result<Option<&'a str>, Value> {
+    match p.get("session").and_then(|v| v.as_str()).map(str::trim) {
+        Some(NO_SESSION) => Ok(None),
+        Some(name) if !name.is_empty() => Ok(Some(name)),
+        _ => {
+            let names = security.sessions_for(url, method);
+            if names.is_empty() {
+                return Ok(None);
             }
+            Err(json!({
+                "error": "session_required",
+                "message": format!("petición NO enviada: falta el parámetro `session`. Repítela con uno de estos: {}; o con \"{NO_SESSION}\" si quieres probar sin identificarte", names.join(", ")),
+                "target": url,
+            }))
         }
     }
 }
@@ -641,7 +655,7 @@ impl Tool for WebRequest {
         props.insert("url".into(), json!({"type": "string", "description": "URL absoluta"}));
         props.insert("method".into(), json!({"type": "string", "enum": WRITE_METHODS}));
         props.insert("json".into(), json!({"type": ["object", "array"], "description": "Cuerpo JSON; opcional"}));
-        props.insert("session".into(), json!({"type": "string", "description": "Perfil de sesión autorizado (guardado por el operador); opcional"}));
+        props.insert("session".into(), json!({"type": "string", "description": SESSION_HELP}));
         ToolSchema {
             schema_type: "object".into(),
             properties: props,
@@ -670,6 +684,10 @@ impl Tool for WebRequest {
         if let Err(e) = self.write_allowed(url, &method) {
             return Ok(scope_denied(url, e));
         }
+        let session = match pick_session(&self.security, &p, url, &method) {
+            Ok(s) => s,
+            Err(e) => return Ok(e),
+        };
         if let Err(e) = self.security.admit_web(url, &method).await {
             return Ok(scope_denied(url, e));
         }
@@ -681,7 +699,7 @@ impl Tool for WebRequest {
         for (k, v) in self.security.required_headers() {
             req = req.header(k, v);
         }
-        if let Some(name) = p.get("session").and_then(|v| v.as_str()) {
+        if let Some(name) = session {
             match self.security.session_write_headers(name, url, &method) {
                 Ok(headers) => {
                     for (k, v) in headers {
@@ -709,7 +727,7 @@ impl Tool for WebRequest {
         if let Some(l) = location {
             out["location"] = json!(l);
         }
-        note_session(&self.security, &mut out, &p, url, status);
+        out["session"] = json!(session);
         if incomplete {
             out["warning"] = json!("el servidor cortó la respuesta antes de lo anunciado: el contenido puede estar incompleto");
         }
@@ -735,7 +753,7 @@ impl Tool for WebHead {
     fn parameters(&self) -> ToolSchema {
         let mut props = HashMap::new();
         props.insert("url".into(), json!({"type": "string", "description": "URL absoluta"}));
-        props.insert("session".into(), json!({"type": "string", "description": "Perfil de sesión autorizado (cookie guardada por el operador); opcional"}));
+        props.insert("session".into(), json!({"type": "string", "description": SESSION_HELP}));
         props.insert("method".into(), json!({
             "type": "string", "default": "head", "enum": ["head", "get"],
             "description": "Usa 'get' si el servidor no soporta HEAD (algunos CDN devuelven 405/501)"
@@ -751,6 +769,10 @@ impl Tool for WebHead {
         let url = p.get("url").and_then(|v| v.as_str()).ok_or_else(|| anyhow!("url required"))?;
         let method = get_str(&p, "method", "head");
 
+        let session = match pick_session(&self.security, &p, url, if method == "get" { "GET" } else { "HEAD" }) {
+            Ok(s) => s,
+            Err(e) => return Ok(e),
+        };
         if let Err(e) = self.security.admit_web(url, if method == "get" { "GET" } else { "HEAD" }).await {
             return Ok(scope_denied(url, e));
         }
@@ -761,7 +783,7 @@ impl Tool for WebHead {
         for (k, v) in self.security.required_headers() {
             req = req.header(k, v);
         }
-        if let Some(name) = p.get("session").and_then(|v| v.as_str()) {
+        if let Some(name) = session {
             match self.security.session_cookie(name, url) {
                 Ok(c) => req = req.header(reqwest::header::COOKIE, c),
                 Err(e) => return Ok(scope_denied(url, e)),
@@ -802,6 +824,7 @@ impl Tool for WebHead {
             "headers": headers_map,
             "elapsed_ms": elapsed_ms,
             "body_bytes": body_preview,
+            "session": session,
         }))
     }
 }

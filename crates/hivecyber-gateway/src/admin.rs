@@ -7,7 +7,7 @@ use axum::Json;
 use hivecyber_core::security::audit;
 use hivecyber_core::security::crypto::{provider_key_name, resolve_api_key, SecretStore};
 use hivecyber_core::settings::Settings;
-use hivecyber_core::store::collections::{COL_AGENTS, COL_MCP_SERVERS, COL_MESSAGES, COL_SKILLS};
+use hivecyber_core::store::collections::{COL_AGENTS, COL_MCP_SERVERS, COL_MESSAGES, COL_MODELS, COL_SKILLS};
 use hivecyber_providers::ProviderRegistry;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -436,11 +436,17 @@ pub async fn load_model(State(s): State<Shared>, Path(id): Path<String>, Json(b)
     if key.is_empty() {
         return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "no API key stored for this provider"));
     }
+    // Sin ctx explícito se pide el del catálogo: el valor por defecto del servidor (8192) no alcanza
+    // para un agente con herramientas.
+    let ctx = match b.ctx {
+        Some(c) => Some(c),
+        None => s.db.get(COL_MODELS, &format!("{id}::{}", b.model)).await.and_then(|m| m["context_window"].as_u64()).and_then(|c| u32::try_from(c).ok()),
+    };
     let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build().map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let r = client
         .post(format!("{origin}/api/load"))
         .bearer_auth(&key)
-        .json(&match b.ctx { Some(c) => json!({ "model": b.model, "config": { "ctx": c } }), None => json!({ "model": b.model }) })
+        .json(&match ctx { Some(c) => json!({ "model": b.model, "config": { "ctx": c } }), None => json!({ "model": b.model }) })
         .send()
         .await
         .map_err(|e| err(StatusCode::BAD_GATEWAY, e))?;

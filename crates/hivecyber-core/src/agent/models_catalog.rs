@@ -12,6 +12,10 @@ use crate::store::collections::{ModelDoc, COL_MODELS};
 /// rest is left for output + overhead. Compaction triggers past this.
 const INPUT_BUDGET_RATIO: f64 = 0.70;
 
+/// Tope para el servidor propio: ahí manda el tiempo de lectura, no el contexto. Leer de cero
+/// 52k tokens tarda ~97 s, y 250k no caben en el límite de 15 min por petición (2026-12-28).
+const OWN_SERVER_MAX_BUDGET: usize = 105_000;
+
 /// Derive the compaction token budget from the model's real context window
 /// (looked up in `COL_MODELS`). Falls back to `fallback` when the model is not
 /// in the catalog or has no context window (custom / local models).
@@ -28,7 +32,8 @@ pub async fn resolve_context_budget(
     if let Some(doc) = db.get(COL_MODELS, &key).await {
         if let Some(ctx) = doc.get("context_window").and_then(|v| v.as_u64()) {
             if ctx > 0 {
-                return ((ctx as f64) * INPUT_BUDGET_RATIO) as usize;
+                let budget = ((ctx as f64) * INPUT_BUDGET_RATIO) as usize;
+                return if provider_id.starts_with("hiveagents") { budget.min(OWN_SERVER_MAX_BUDGET) } else { budget };
             }
         }
     }
@@ -160,8 +165,8 @@ pub fn model_catalog() -> Vec<ModelDoc> {
         m("mimo-v2.5", "opencode-go", "MiMo-V2.5", 128000, 0.0, 0.0, &["chat", "code", "function_calling", "streaming"]),
         m("hy3-preview", "opencode-go", "Hunyuan 3 Preview", 128000, 0.0, 0.0, &["chat", "code", "function_calling", "streaming"]),
         // Servidor propio (llm-api). El id es el nombre del GGUF, y el contexto el que se pide al
-        // cargarlo (50000), no el máximo del modelo.
-        m("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", "hiveagents", "Qwen4 35B-A3B", 50000, 0.0, 0.0, &["chat", "streaming", "reasoning", "function_calling"]),
+        // cargarlo (500000), no el máximo del modelo.
+        m("Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf", "hiveagents", "Qwen4 35B-A3B Q6", 500000, 0.0, 0.0, &["chat", "streaming", "reasoning", "function_calling"]),
         // API de ciberseguridad del mismo servidor: nombres cortos y 65536 de contexto.
         m("qwen4-35b-a3b-abliterated", "hiveagents-cyber", "Qwen4 35B-A3B abliterated (menos rechazos)", 65536, 0.0, 0.0, &["chat", "streaming", "reasoning", "function_calling"]),
     ]

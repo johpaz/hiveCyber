@@ -193,12 +193,12 @@ impl SecurityContext {
     }
 
     /// Nombres (nunca el contenido) de los perfiles de sesión que valen para el host de `url`.
-    pub fn sessions_for(&self, url: &str) -> Vec<String> {
+    pub fn sessions_for(&self, url: &str, method: &str) -> Vec<String> {
         let home = std::env::var("HIVECYBER_HOME").unwrap_or_else(|_| format!("{}/.hivecyber", std::env::var("HOME").unwrap_or_default()));
         let Ok(dir) = std::fs::read_dir(std::path::Path::new(&home).join("sessions")) else { return vec![] };
         let mut names: Vec<String> = dir
             .filter_map(|e| e.ok()?.path().file_stem()?.to_str().map(String::from))
-            .filter(|n| self.session_profile(n, url, "GET").is_ok())
+            .filter(|n| self.session_profile(n, url, method).is_ok())
             .collect();
         names.sort();
         names
