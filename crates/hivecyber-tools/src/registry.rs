@@ -174,10 +174,41 @@ impl SecurityContext {
     /// `$HIVECYBER_HOME/sessions/<name>.json` (`{"hosts":[..],"cookie":".."}`, 0600).
     /// Never logged. Only returned for hosts listed in the profile AND in scope.
     pub fn session_cookie(&self, name: &str, url: &str) -> Result<String, String> {
+        let doc = self.session_profile(name, url, "GET")?;
+        doc["cookie"].as_str().map(String::from).ok_or_else(|| "session has no cookie".into())
+    }
+
+    /// Cabeceras para escribir con una sesión: la cookie y las `headers` opcionales del perfil
+    /// (p. ej. `X-CSRF-Token`). Mismas reglas que la cookie.
+    pub fn session_write_headers(&self, name: &str, url: &str, method: &str) -> Result<Vec<(String, String)>, String> {
+        let doc = self.session_profile(name, url, method)?;
+        let mut out: Vec<(String, String)> = doc["cookie"].as_str().map(|c| ("cookie".to_string(), c.to_string())).into_iter().collect();
+        if let Some(extra) = doc["headers"].as_object() {
+            out.extend(extra.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))));
+        }
+        if out.is_empty() {
+            return Err(format!("session '{name}' has no cookie or headers"));
+        }
+        Ok(out)
+    }
+
+    /// Nombres (nunca el contenido) de los perfiles de sesión que valen para el host de `url`.
+    pub fn sessions_for(&self, url: &str) -> Vec<String> {
+        let home = std::env::var("HIVECYBER_HOME").unwrap_or_else(|_| format!("{}/.hivecyber", std::env::var("HOME").unwrap_or_default()));
+        let Ok(dir) = std::fs::read_dir(std::path::Path::new(&home).join("sessions")) else { return vec![] };
+        let mut names: Vec<String> = dir
+            .filter_map(|e| e.ok()?.path().file_stem()?.to_str().map(String::from))
+            .filter(|n| self.session_profile(n, url, "GET").is_ok())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn session_profile(&self, name: &str, url: &str, method: &str) -> Result<serde_json::Value, String> {
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
             return Err("invalid session name".into());
         }
-        self.check_web_scope(url, "GET", false)?;
+        self.check_web_scope(url, method, false)?;
         let home = std::env::var("HIVECYBER_HOME").unwrap_or_else(|_| {
             format!("{}/.hivecyber", std::env::var("HOME").unwrap_or_default())
         });
@@ -204,7 +235,7 @@ impl SecurityContext {
         if !listed {
             return Err(format!("session '{name}' is not authorised for host '{host}'"));
         }
-        doc["cookie"].as_str().map(String::from).ok_or_else(|| "session has no cookie".into())
+        Ok(doc)
     }
 
     /// Enforce a minimum interval (`1/rps`) between requests to a given
@@ -505,6 +536,7 @@ impl ToolRegistry {
             std::sync::Arc::new(base::FsDelete::new(sec.clone())),
             std::sync::Arc::new(base::WebFetch::new(sec.clone())),
             std::sync::Arc::new(base::WebHead::new(sec.clone())),
+            std::sync::Arc::new(base::WebRequest::new(sec.clone())),
             std::sync::Arc::new(base::WebSearch),
             std::sync::Arc::new(base::CliExec::new(sec.clone())),
         ];

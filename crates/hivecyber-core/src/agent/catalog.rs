@@ -129,7 +129,7 @@ pub fn catalog_personas() -> Vec<CatalogPersona> {
                 "feroxbuster".into(), "arjun".into(),
                 "browser_navigate".into(), "browser_screenshot".into(),
                 "browser_click".into(), "browser_type".into(),
-                "browser_extract".into(), "web_fetch".into(), "cli_exec".into(),
+                "browser_extract".into(), "web_fetch".into(), "web_request".into(), "cli_exec".into(),
             ],
             skills: vec!["web_pentest_methodology".into(), "poc_reproduction".into()],
             default_acceptance: vec![

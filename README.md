@@ -16,7 +16,7 @@ configurar → definir alcance → operar → auditar. Empieza aquí.
 | Workspace Cargo (7 crates) | — | `cargo build --release` OK |
 | HiveDB documental (15 collections) | 10 | insert/get/delete/list/overwrite |
 | ProviderRegistry (17 providers, base URLs/modelos alineados a Hive) | 38 | Adaptador único sobre `hive-agent-core` |
-| ToolRegistry (38 tools base) + `cli_exec` gating | 29+ | base/recon/vulns/exploit/forensics/web/office, `--allow-cli-exec` |
+| ToolRegistry (39 tools base) + `cli_exec` gating | 29+ | base/recon/vulns/exploit/forensics/web/office, `--allow-cli-exec` |
 | SkillLoader (17 skills bundled) | 8 | YAML frontmatter + walkdir |
 | DurableQueue + DispatchLoop | 6 | cola del SDK, avisos de éxito y fallo, trabajos interrumpidos, importación de la cola anterior |
 | Acceptance checks + policies | 5 | auto-pause @3, auto-disable @5, audit chain |
@@ -32,7 +32,7 @@ configurar → definir alcance → operar → auditar. Empieza aquí.
 - **Agent loop de larga duracion** con **run durable por hilo** (`ensure_run`/`checkpoint_run`/`interrupt_run`, discovery con `hivecyber runs`, `resume` rehidrata desde `COL_MESSAGES`), leases (30min), stuck-loop detector y **compaction de contexto** (resume el working-set en memoria por presupuesto de tokens sin tocar el historial durable `COL_MESSAGES`, con corte seguro de pares tool_use/tool_result)
 - **1 coordinador (Caelum) + 8 workers especializados** en cybersec
 - **Delegacion paralela** coordinator->worker con acceptance checks deterministas via `checkTool`
-- **38 tools base** (ToolRegistry): filesystem (7: read/write/edit/glob/exists/list/delete), web (2: fetch/search), cli (1), recon (6: nmap/dig/whois/theharvester/shodan/recon_ng), vulns (6), exploit (4), forensics (5), browser (5: navigate/click/type/screenshot/extract vía `agent-browser`), office (2: read/write docx/xlsx/pdf). **+8 tools de agente** registradas en el loop: delegation (4: delegate/status/list/revise) y memory (4: write/read/list/search) — **más los tools MCP expuestos dinámicamente**
+- **39 tools base** (ToolRegistry): filesystem (7: read/write/edit/glob/exists/list/delete), web (4: fetch/head/request/search), cli (1), recon (6: nmap/dig/whois/theharvester/shodan/recon_ng), vulns (6), exploit (4), forensics (5), browser (5: navigate/click/type/screenshot/extract vía `agent-browser`), office (2: read/write docx/xlsx/pdf). **+8 tools de agente** registradas en el loop: delegation (4: delegate/status/list/revise) y memory (4: write/read/list/search) — **más los tools MCP expuestos dinámicamente**
 - **Búsqueda dinámica BM25/tantivy (trilogía completa, paridad con `capability-search` de Hive)**: `tool-selector` (máx 12 tools/turno, corto-circuito conversacional), `catalog-selector` (rutea workers, respeta `routing_exclusions` — inyectado **en vivo** al prompt del coordinador vía `routing_context`), y `skill-selector` (surface de skills relevantes a la tarea, en coordinador y workers). Menos tokens, mejor precisión y ruteo.
 - **17 skills bundled**: recon_workflow, osint_correlation, vuln_scan_workflow, cve_lookup, pwn_check, post_exploit_chain, lateral_movement, poc_reproduction, memory_analysis, log_timeline, ioc_extraction, pentest_report, cvss_scoring, threat_modeling, opsec, clean_up, persistence
 - **16+ proveedores LLM**: Anthropic, OpenAI, Gemini, Ollama, Groq, Mistral, OpenRouter, DeepSeek, Kimi, Nvidia, Qwen, MinMax, Zai, ModelScope, OpencodeGo, HiveAgents

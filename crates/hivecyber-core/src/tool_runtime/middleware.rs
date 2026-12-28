@@ -431,7 +431,7 @@ pub fn extract_target(tool_name: &str, args: &serde_json::Value) -> Option<Strin
             .or_else(|| obj.get("source"))
             .and_then(|v| v.as_str())
             .map(String::from),
-        "web_fetch" | "web_head" | "web_search" | "nikto" | "nuclei" | "sqlmap" | "browser_navigate"
+        "web_fetch" | "web_head" | "web_request" | "web_search" | "nikto" | "nuclei" | "sqlmap" | "browser_navigate"
         | "browser_screenshot" | "browser_click" | "browser_type" | "browser_extract" => obj
             .get("url")
             .or_else(|| obj.get("target"))

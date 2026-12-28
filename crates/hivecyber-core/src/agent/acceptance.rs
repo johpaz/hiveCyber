@@ -344,7 +344,7 @@ fn v_web_exploit_reproducible(items: &[EvidenceItem]) -> bool {
     if repro >= 2 {
         return true;
     }
-    let web = ["nikto", "sqlmap", "nuclei", "browser_navigate", "browser_screenshot", "browser_click", "browser_type", "browser_extract", "web_fetch"];
+    let web = ["nikto", "sqlmap", "nuclei", "browser_navigate", "browser_screenshot", "browser_click", "browser_type", "browser_extract", "web_fetch", "web_request"];
     count_tool_runs(items, &web) >= 2
 }
 

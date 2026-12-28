@@ -3,7 +3,7 @@
 //! Antes de ejecutar CUALQUIER tool, `SecurityContext::gate_tool_call`:
 //!   1. rechaza actividades prohibidas por el programa (`prohibited`),
 //!   2. exige aprobación humana para las categorías de `require_human_approval`,
-//!   3. para tools HTTP (`web_fetch`, `web_head`, `browser_navigate`) valida
+//!   3. para tools HTTP (`web_fetch`, `web_head`, `web_request`, `browser_navigate`) valida
 //!      host + path + método contra la `TargetRule`, la ventana horaria y el
 //!      rate limit del programa.
 //!
@@ -55,6 +55,12 @@ pub fn classify(tool_name: &str, args: &serde_json::Value) -> Activities {
             a.prohibited.push(ProhibitedActivity::CredentialStuffing);
             a.approval.push(ApprovalCategory::Exploit);
             a.approval.push(ApprovalCategory::CredentialUse);
+        }
+        "web_request" => {
+            if args.get("method").and_then(|v| v.as_str()).is_some_and(|m| m.eq_ignore_ascii_case("DELETE")) {
+                a.prohibited.push(ProhibitedActivity::DestructiveTest);
+                a.approval.push(ApprovalCategory::DestructiveTest);
+            }
         }
         "cli_exec" => {
             if let Some(cmd) = args.get("command").and_then(|v| v.as_str()) {
@@ -206,12 +212,15 @@ impl SecurityContext {
         }
 
         for (url, method) in http_requests(tool_name, args) {
-            self.gate_http(policy, &url, &method)?;
+            // Estas tres esperan su turno al ejecutarse (`admit_web`): contarlas también aquí
+            // gastaba dos turnos por petición y rechazaba las simultáneas.
+            let paced = matches!(tool_name, "web_fetch" | "web_head" | "web_request");
+            self.gate_http(policy, &url, &method, !paced)?;
         }
         Ok(())
     }
 
-    fn gate_http(&self, policy: &EngagementPolicy, url: &str, method: &str) -> Result<(), String> {
+    fn gate_http(&self, policy: &EngagementPolicy, url: &str, method: &str, rate: bool) -> Result<(), String> {
         let parsed = reqwest::Url::parse(url).map_err(|e| format!("URL inválida '{}': {}", url, e))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(format!("esquema '{}' no permitido", parsed.scheme()));
@@ -231,7 +240,7 @@ impl SecurityContext {
                 policy.program
             ));
         }
-        if let Some(rps) = rule.rate_limit_rps {
+        if let Some(rps) = rule.rate_limit_rps.filter(|_| rate) {
             self.check_rate_limit(&policy.program, host, rps)?;
         }
         Ok(())

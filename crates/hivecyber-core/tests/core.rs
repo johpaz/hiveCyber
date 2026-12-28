@@ -1218,3 +1218,23 @@ async fn artifact_acceptance_check_verifies_hash_on_disk() {
     let c = checks.iter().find(|c| c.check == "artifact_inspect").unwrap();
     assert_eq!(c.met, Some(false));
 }
+
+/// Las dos API del servidor propio comparten clave, pero una propia manda; ningún otro
+/// proveedor recibe la clave de `hiveagents`.
+#[tokio::test]
+async fn hiveagents_cyber_falls_back_to_the_hiveagents_key() {
+    use hivecyber_core::security::crypto::{provider_key_name, resolve_api_key, SecretStore};
+    let db = temp_db().await;
+    let dir = std::env::temp_dir().join(format!("hc-clave-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let home = dir.to_string_lossy().to_string();
+    let store = SecretStore::open(&home).unwrap();
+
+    assert_eq!(resolve_api_key(&db, &home, "hiveagents-cyber").await, "");
+    store.store(&db, &provider_key_name("hiveagents"), "compartida").await.unwrap();
+    assert_eq!(resolve_api_key(&db, &home, "hiveagents-cyber").await, "compartida");
+    assert_eq!(resolve_api_key(&db, &home, "opencode-go").await, "");
+    store.store(&db, &provider_key_name("hiveagents-cyber"), "propia").await.unwrap();
+    assert_eq!(resolve_api_key(&db, &home, "hiveagents-cyber").await, "propia");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -99,7 +99,18 @@ pub fn provider_key_name(provider_id: &str) -> String {
 /// Resolve a provider API key: the environment variable wins (explicit
 /// override), otherwise the encrypted secret store (`provider set` persists keys
 /// there, so a configured host runs with no env vars). Empty when neither has it.
+///
+/// Las dos API del servidor propio aceptan la misma clave: sin una propia,
+/// `hiveagents-cyber` usa la de `hiveagents`.
 pub async fn resolve_api_key(db: &HiveDb, home: &str, provider_id: &str) -> String {
+    let own = own_api_key(db, home, provider_id).await;
+    if own.is_empty() && provider_id == "hiveagents-cyber" {
+        return own_api_key(db, home, "hiveagents").await;
+    }
+    own
+}
+
+async fn own_api_key(db: &HiveDb, home: &str, provider_id: &str) -> String {
     if let Some(k) = hivecyber_providers::ProviderRegistry::get_default_api_key(provider_id) {
         if !k.is_empty() {
             return k;

@@ -529,10 +529,12 @@ impl Tool for WebFetch {
         }
         let resp = req.send().await?;
         let status = resp.status();
+        let json_body = is_json(&resp);
         let (text, incomplete) = read_body(resp).await?;
         let content_length = text.len();
 
-        let content = if format == "html" {
+        // En JSON, `<…>` es contenido, no etiquetas.
+        let content = if format == "html" || json_body {
             text
         } else {
             strip_html(&text)
@@ -546,6 +548,7 @@ impl Tool for WebFetch {
             "content": truncated,
             "content_length": content_length,
         });
+        note_session(&self.security, &mut out, &p, url, status.as_u16());
         if incomplete {
             out["warning"] = json!("el servidor cortó la respuesta antes de lo anunciado: el contenido puede estar incompleto");
         }
@@ -577,6 +580,141 @@ async fn read_body(mut resp: reqwest::Response) -> Result<(String, bool)> {
         String::from_utf8_lossy(&body).into_owned()
     };
     Ok((text, incomplete))
+}
+
+/// Deja claro con qué sesión salió la petición; si faltó y el servidor pidió identificarse, lo dice.
+fn note_session(security: &crate::registry::SecurityContext, out: &mut Value, p: &HashMap<String, Value>, url: &str, status: u16) {
+    match p.get("session").and_then(|v| v.as_str()) {
+        Some(name) => out["session"] = json!(name),
+        None => {
+            out["session"] = Value::Null;
+            let names = if status == 401 { security.sessions_for(url) } else { vec![] };
+            if !names.is_empty() {
+                out["hint"] = json!(format!("petición enviada SIN sesión. Repítela con el parámetro `session`: {}", names.join(", ")));
+            }
+        }
+    }
+}
+
+fn is_json(resp: &reqwest::Response) -> bool {
+    resp.headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("json"))
+}
+
+const WRITE_METHODS: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
+const MAX_WRITE_BODY: usize = 64 * 1024;
+
+/// Peticiones que modifican. Más estricta que `web_fetch`: exige una política activa cuya regla
+/// nombre el método, y no sigue redirecciones.
+pub struct WebRequest {
+    security: Arc<crate::registry::SecurityContext>,
+}
+
+impl WebRequest {
+    pub fn new(security: Arc<crate::registry::SecurityContext>) -> Self { WebRequest { security } }
+
+    /// Una regla sin métodos admite cualquiera al leer; para escribir hay que nombrarlo.
+    fn write_allowed(&self, url: &str, method: &str) -> std::result::Result<(), String> {
+        let policy = self.security.engagement_policy.as_deref().ok_or("web_request exige una política de engagement activa")?;
+        let parsed = reqwest::Url::parse(url).map_err(|e| format!("URL inválida: {e}"))?;
+        let host = parsed.host_str().ok_or("URL sin host")?;
+        let target = parsed.port_or_known_default().map_or(host.to_string(), |p| format!("{host}:{p}"));
+        let rule = policy.request_allowed(&target, parsed.path(), method)?;
+        if rule.methods.is_empty() {
+            return Err(format!("la política no autoriza expresamente {method} en '{target}'"));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Tool for WebRequest {
+    fn name(&self) -> &str { "web_request" }
+    fn description(&self) -> &str {
+        "Envía una petición HTTP que modifica (POST, PUT, PATCH o DELETE) con cuerpo JSON y, si se indica, una sesión autorizada. Solo métodos y rutas que la política nombre. Para leer usa web_fetch."
+    }
+    fn category(&self) -> ToolCategory { ToolCategory::Base }
+    fn parameters(&self) -> ToolSchema {
+        let mut props = HashMap::new();
+        props.insert("url".into(), json!({"type": "string", "description": "URL absoluta"}));
+        props.insert("method".into(), json!({"type": "string", "enum": WRITE_METHODS}));
+        props.insert("json".into(), json!({"type": ["object", "array"], "description": "Cuerpo JSON; opcional"}));
+        props.insert("session".into(), json!({"type": "string", "description": "Perfil de sesión autorizado (guardado por el operador); opcional"}));
+        ToolSchema {
+            schema_type: "object".into(),
+            properties: props,
+            required: Some(vec!["url".into(), "method".into()]),
+        }
+    }
+    async fn execute(&self, params: Value) -> Result<Value> {
+        let p = read_params(&params)?;
+        let url = p.get("url").and_then(|v| v.as_str()).ok_or_else(|| anyhow!("url required"))?;
+        let method = p.get("method").and_then(|v| v.as_str()).unwrap_or("").to_uppercase();
+        if !WRITE_METHODS.contains(&method.as_str()) {
+            return Ok(json!({"error": "invalid_method", "message": "method debe ser POST, PUT, PATCH o DELETE; para leer usa web_fetch"}));
+        }
+        // Algunos modelos mandan el cuerpo como texto JSON.
+        let body = match p.get("json") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => match serde_json::from_str::<Value>(s) {
+                Ok(v) => Some(v.to_string()),
+                Err(e) => return Ok(json!({"error": "invalid_json", "message": e.to_string()})),
+            },
+            Some(v) => Some(v.to_string()),
+        };
+        if body.as_ref().is_some_and(|b| b.len() > MAX_WRITE_BODY) {
+            return Ok(json!({"error": "body_too_large", "message": "el cuerpo supera 64 KB"}));
+        }
+        if let Err(e) = self.write_allowed(url, &method) {
+            return Ok(scope_denied(url, e));
+        }
+        if let Err(e) = self.security.admit_web(url, &method).await {
+            return Ok(scope_denied(url, e));
+        }
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let mut req = client.request(reqwest::Method::from_bytes(method.as_bytes())?, url);
+        for (k, v) in self.security.required_headers() {
+            req = req.header(k, v);
+        }
+        if let Some(name) = p.get("session").and_then(|v| v.as_str()) {
+            match self.security.session_write_headers(name, url, &method) {
+                Ok(headers) => {
+                    for (k, v) in headers {
+                        req = req.header(k, v);
+                    }
+                }
+                Err(e) => return Ok(scope_denied(url, e)),
+            }
+        }
+        if let Some(b) = body {
+            req = req.header(reqwest::header::CONTENT_TYPE, "application/json").body(b);
+        }
+        let resp = req.send().await?;
+        let status = resp.status().as_u16();
+        let location = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).map(String::from);
+        let json_body = is_json(&resp);
+        let (text, incomplete) = read_body(resp).await?;
+        let content = if json_body { text } else { strip_html(&text) };
+        let mut out = json!({
+            "url": url,
+            "method": method,
+            "status": status,
+            "content": cap_str(content, 50_000, "...(truncated)"),
+        });
+        if let Some(l) = location {
+            out["location"] = json!(l);
+        }
+        note_session(&self.security, &mut out, &p, url, status);
+        if incomplete {
+            out["warning"] = json!("el servidor cortó la respuesta antes de lo anunciado: el contenido puede estar incompleto");
+        }
+        Ok(out)
+    }
 }
 
 pub struct WebHead {

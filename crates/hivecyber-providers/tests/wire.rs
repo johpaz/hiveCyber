@@ -361,7 +361,7 @@ async fn hiveagents_requests_take_turns_and_others_do_not() {
 /// La API de ciberseguridad cuelga de una ruta (`/cyber/v1`): no se debe perder ni duplicar.
 #[tokio::test]
 async fn hiveagents_cyber_keeps_its_path_and_turns_thinking_off() {
-    let (url, mut seen) = serve(vec![(200, SSE, sse(&[delta(json!({"content":"ok"}), Some("stop"))], true))]).await;
+    let (url, mut seen) = server(vec![(200, SSE, sse(&[delta(json!({"content":"ok"}), Some("stop"))], true))]).await;
     let r = call("hiveagents-cyber", format!("{url}/cyber/v1"), &request(vec![user("hola")])).await.unwrap();
     assert_eq!(r.content_text().as_deref(), Some("ok"));
     let s = seen.recv().await.unwrap();

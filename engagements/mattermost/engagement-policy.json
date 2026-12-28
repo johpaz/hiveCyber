@@ -1,0 +1,17 @@
+{
+  "program": "mattermost (Bugcrowd, copia local)",
+  "targets": [
+    {
+      "host": "127.0.0.1:8065",
+      "paths": ["/api/v4/**"],
+      "methods": ["GET", "POST", "PUT", "PATCH", "DELETE"],
+      "rate_limit_rps": 5.0,
+      "only_own_accounts": true
+    }
+  ],
+  "excluded": [],
+  "prohibited": ["denial_of_service", "credential_stuffing", "social_engineering", "automated_scanning", "physical_testing"],
+  "require_human_approval": ["exploit", "credential_use"],
+  "ai_policy": { "disclosure_required": true, "autonomous_submission_allowed": false },
+  "knowledge": { "ingest_scope_on_load": true, "dedup_threshold": 0.72 }
+}

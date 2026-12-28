@@ -50,6 +50,11 @@ servidores listados como `SCOPE_ENFORCING_SERVERS` en `mcp_integration.rs` está
 Perfil opcional `session: "<nombre>"`: la cookie se lee de `$HIVECYBER_HOME/sessions/<nombre>.json`
 (`{"hosts":[...],"cookie":"..."}`, permisos 0600), solo se envía a hosts listados que además estén en alcance, y nunca se registra.
 
+## `web_request`: enviar cambios
+POST, PUT, PATCH y DELETE con cuerpo JSON (máx. 64 KB). Exige una política activa cuya regla **nombre el método**
+(una lista vacía no basta), no sigue redirecciones, y `DELETE` cuenta como `destructive_test`: se bloquea si el programa lo prohíbe y pide aprobación si la exige.
+Admite `session`; el perfil puede llevar además `"headers": {"X-CSRF-Token": "..."}`, que solo se envían al escribir.
+
 ## Runs, eventos, hallazgos, evidencia (rama `feat/artex-control`)
 - `POST /api/runs` lanza un run en segundo plano (misma política que el chat; sin política activa devuelve 409); `POST /api/runs/:id/cancel` lo aborta, con la
   herramienta que tuviera en curso; vale también para los turnos del chat
